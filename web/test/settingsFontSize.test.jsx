@@ -140,12 +140,12 @@ describe('Settings font organization', () => {
     expect(container.querySelector('.settings-font-value').textContent).toBe('12px');
   });
 
-  it('keeps language and authentication in general and groups all terminal controls together', () => {
+  it('keeps device mode in General, separate from terminal-specific controls', () => {
     act(() => root.render(<Settings open onClose={() => {}} termRef={termRef} />));
 
-    expect(groupLabels('通用')).toEqual(['认证与安全', '语言 Language']);
+    expect(groupLabels('通用')).toEqual(['认证与安全', '语言 Language', '设备模式']);
     expect(groupLabels('终端')).toEqual([
-      '终端字体大小', '终端传输模式', '键盘模式', '高亮文件路径',
+      '终端字体大小', '终端传输模式', '高亮文件路径',
     ]);
     expect(groupLabels('对话')).toEqual(['对话字体大小', '对话配色']);
   });

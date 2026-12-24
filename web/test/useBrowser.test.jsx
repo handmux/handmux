@@ -518,6 +518,44 @@ describe('useBrowser device ownership', () => {
     expect(api.deleteBrowserProxyLease).not.toHaveBeenCalled();
   });
 
+  it.each(['close', 'disable', 'reopen'])('ignores a stale proxy status after a newer %s request', async action => {
+    const { result } = renderHook(() => useBrowser({ browserProxy: true }));
+    await act(async () => { await result.current.openUrl('https://a.example/', { mode: 'proxy' }); });
+    await act(async () => { await result.current.setOpen(false); });
+    let finishCheck;
+    api.getBrowserProxyStatus.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve; }));
+    api.acquireBrowserProxyLease.mockClear();
+    let opening;
+    act(() => { opening = result.current.setOpen(true); });
+    await act(async () => {
+      if (action === 'disable') result.current.disableAccess();
+      else await result.current.setOpen(action === 'reopen');
+    });
+    const expectedTabs = result.current.tabs;
+    await act(async () => {
+      finishCheck({ ready: true, generation: 2 });
+      await opening;
+    });
+    expect(result.current.open).toBe(action === 'reopen');
+    expect(result.current.tabs).toEqual(expectedTabs);
+    expect(api.acquireBrowserProxyLease).not.toHaveBeenCalled();
+    await expect(opening).resolves.toBe(false);
+  });
+
+  it('does not postpone tab expiry when cancelling a pending reveal of an already hidden preview', async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = await restoredProxy();
+      await act(async () => { await result.current.setOpen(false); });
+      const deadline = result.current.tabs[0].deadline;
+      vi.advanceTimersByTime(1000);
+      await act(async () => { await result.current.setOpen(false); });
+      expect(result.current.tabs[0].deadline).toBe(deadline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rebinds a proxy tab before reopening it after the worker restarts', async () => {
     const { result } = renderHook(() => useBrowser({ browserProxy: true }));
     await act(async () => { await result.current.openUrl('https://a.example/', { mode: 'proxy' }); });

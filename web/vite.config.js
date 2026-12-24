@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { LATEST_RELEASE } from './src/changelog.ts';
 import { mermaidBuildCache } from './mermaid-build-cache.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +94,8 @@ function asyncAppCss() {
 export default defineConfig({
   worker: { format: 'es' }, // The source reader loads individual grammars dynamically.
   define: {
+    // The unread badge only needs the newest id. The complete history loads on demand.
+    __HANDMUX_LATEST_RELEASE__: JSON.stringify(LATEST_RELEASE),
     __HANDMUX_CLIENT_VERSION__: JSON.stringify(clientServerVersion),
   },
   plugins: [resolveMigratedTypeScript(), compileDocInlineInput(), mermaidBuildCache(), react(), asyncAppCss()],

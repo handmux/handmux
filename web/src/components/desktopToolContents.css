@@ -1,0 +1,76 @@
+/* Inline space belongs to the resizable tool, independent of viewport width. */
+.desktop-tool-sheet { container: desktop-tool / inline-size; }
+.desktop-tool-sheet .file-sheet.git-reader-current { position: absolute; inset: 0; padding-top: 0; }
+.desktop-tool-sheet:has(.git-reader-current) > .git-head,
+.desktop-tool-sheet .git-review:has(.git-reader-current) .git-review-files,
+.desktop-tool-sheet .git-review-page:has(> .git-reader-current) > :is(.git-reader-toolbar, .git-reader-content, .git-reader-refresh) {
+  visibility: hidden;
+}
+.desktop-tool-sheet .dirpick-card { width: min(520px, calc(100% - 24px)); }
+.desktop-tool-sheet :is(.doc-info-pop, .doc-text-edit-pop) { max-width: calc(100cqi - 28px); }
+.desktop-tool-sheet .home-recent { min-width: 0; }
+.desktop-tool-sheet .home-path { max-width: 100%; }
+
+@container desktop-tool (max-width: 450px) {
+  .desktop-tool-sheet .doc-toolbar:has(.doc-player) { padding-inline: 8px; gap: 3px; }
+  .desktop-tool-sheet .doc-toolbar:has(.doc-player) :is(.doc-player, .doc-fonts) { gap: 3px; }
+  .desktop-tool-sheet .doc-toolbar:has(.doc-player) .doc-zoom-btn { padding-inline: clamp(5px, 5cqi - 10px, 9px); }
+  .desktop-tool-sheet .browse-listbar { flex-wrap: wrap; padding-inline: 8px; }
+  .desktop-tool-sheet .browse-actions { max-width: 100%; }
+  .desktop-tool-sheet .browse-sort { flex-shrink: 1; min-width: 0; }
+  .desktop-tool-sheet .browse-sort .dd-value { overflow: hidden; text-overflow: ellipsis; }
+}
+@container desktop-tool (max-width: 420px) {
+  .desktop-tool-sheet .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry { display: contents; }
+  .desktop-tool-sheet .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry > .doc-zoom-btn { display: none; }
+  .desktop-tool-sheet .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry > .doc-text-edit-pop { right: 12px; }
+  .desktop-tool-sheet .doc-info-action.doc-info-edit { display: flex; }
+}
+@container desktop-tool (max-width: 360px) {
+  .desktop-tool-sheet .git-reader-toolbar.doc-toolbar { padding-inline: 6px; }
+  .desktop-tool-sheet .git-reader-count { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+}
+
+.file-tree {
+  flex: 0 0 clamp(176px, 26%, 280px);
+  min-width: 0;
+  padding: 0 5px 10px;
+  border-right: 1px solid var(--ct-line);
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+}
+.file-tree :is(button,.file-tree-root) {
+  display: flex; align-items: center; width: 100%; box-sizing: border-box;
+  min-height: 30px; gap: 6px; padding: 4px 8px; border: none; border-radius: 6px;
+  background: transparent; text-align: left; color: var(--ct-ink); font: inherit;
+}
+.file-tree .file-tree-root {
+  position: sticky; top: 0; background: var(--ct-bar); color: var(--tool-muted);
+  font-size: 12px; min-height: 36px; border-radius: 0;
+}
+.file-tree span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.file-tree .file-tree-root span { direction: rtl; }
+.file-tree button:hover { background: var(--ct-chip); }
+.file-tree button[aria-current=true] { background: var(--tool-selection); color: var(--tool-accent); }
+.file-tree button[aria-expanded] { font-weight: 550; }
+.file-tree small, .file-tab-name small { color: var(--tool-muted); }
+.file-tree svg, .file-tab-pin svg { width: 15px; height: 15px; flex: none; color: var(--tool-muted); }
+.file-tab.preview .file-tab-name { font-style: italic; }
+.file-tab-pin { display: flex; align-items: center; border: none; background: transparent; padding: 0 6px; }
+.file-tab-pin:hover svg { color: var(--tool-accent); }
+
+
+/* Independent images can fill the Files surface. Conversation previews keep
+   their original bounded height. */
+.file-body > .doc-image-wrap { flex: 1 1 0; min-width: 0; height: 100%; max-height: none; }
+.doc-image-zoom button.doc-image-zoom-val { font-size: 13px; font-variant-numeric: tabular-nums; }
+.doc-image-zoom svg { width: 18px; height: 18px; }
+@media (pointer:coarse) {
+  .doc-image-zoom button { width: 44px; height: 44px; }
+  .doc-image-wrap .doc-image-zoom { bottom: max(6px, env(safe-area-inset-bottom)); }
+}
+.file-body .doc-toolbar:has(.doc-player) { flex-wrap: wrap; }
+.file-body .doc-toolbar:has(.doc-player) .doc-info { margin-left: auto; }
+/* Keep play and speed available before playback. */
+.file-body .doc-player > button:disabled { display: none; }

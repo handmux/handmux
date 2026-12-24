@@ -34,24 +34,38 @@ const openRow = (label) => act(() => {
     .find((button) => button.querySelector('.settings-page-row-label')?.textContent === label).click();
 });
 
-describe('Settings keyboard mode', () => {
-  it('shows Auto, Mobile, and Desktop with the current choice selected', async () => {
-    await render({ keyboardMode: 'auto' });
-    openRow('键盘模式');
-    const group = container.querySelector('[role="group"][aria-label="键盘模式"]');
-    const buttons = [...group.querySelectorAll('button')];
-    expect(buttons.map((button) => button.textContent)).toEqual(['自动识别', '手机', '电脑']);
-    expect(buttons.map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
+describe('Settings device mode', () => {
+  const choices = () => [...container.querySelectorAll('[aria-label="设备模式"] button')];
+  const summary = () => [...container.querySelectorAll('.settings-page-row')]
+    .find(row => row.querySelector('.settings-page-row-label')?.textContent === '设备模式')
+    .querySelector('.settings-page-row-value').textContent;
+
+  it('summarizes the automatic result and lists all four modes with one checkmark', async () => {
+    await render({ deviceMode: 'auto', detectedDevice: 'tablet' });
+    expect(summary()).toBe('自动识别 · 平板');
+    openRow('设备模式');
+    expect(choices().map(button => button.textContent)).toEqual(['自动识别', '手机', '平板', '电脑']);
+    expect(choices().map(button => button.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+    expect(container.querySelectorAll('.settings-choice-check svg')).toHaveLength(1);
+    expect(container.textContent).toContain('当前识别为平板');
+    expect(container.textContent).toContain('此设置仅对当前浏览器生效');
   });
 
-  it('reports a manual mode change immediately', async () => {
-    const onKeyboardMode = vi.fn();
-    await render({ keyboardMode: 'auto', onKeyboardMode });
-    openRow('键盘模式');
-    const desktop = [...container.querySelectorAll('[aria-label="键盘模式"] button')]
-      .find((button) => button.textContent === '电脑');
-    act(() => desktop.click());
-    expect(onKeyboardMode).toHaveBeenCalledWith('desktop');
+  it.each(['auto','mobile','tablet','desktop'])('reports %s immediately while preserving the detected device', async mode => {
+    const onDeviceMode = vi.fn();
+    const props = {deviceMode:'mobile', detectedDevice:'desktop', onDeviceMode};
+    await render(props);
+    expect(summary()).toBe('手机');
+    openRow('设备模式');
+    const index = ['auto','mobile','tablet','desktop'].indexOf(mode);
+    act(() => choices()[index].click());
+    expect(onDeviceMode).toHaveBeenCalledWith(mode);
+    await render({...props, deviceMode:mode});
+    expect(choices()[index].getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('当前识别为电脑');
+    await render({...props, deviceMode:mode, detectedDevice:'tablet'});
+    expect(choices()[index].getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('当前识别为平板');
   });
 });
 

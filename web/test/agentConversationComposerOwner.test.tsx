@@ -319,3 +319,21 @@ describe('retained conversation editor ownership', () => {
     expect(input.value).toBe('B edit');
   });
 });
+
+it('inserts an idea into only the original selection and rejects a stale editor', () => {
+  const conversation = model();
+  const composer = createRef<AgentConversationComposerHandle>();
+  const field = (id: string) => <AgentConversationComposer busy={false} agentId="other" sessionId={id}
+    ref={composer} conversation={conversation} paneId="%5" />;
+  const view = render(field('idea-a'));
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(input, {target:{value:'before middle after'}});
+  input.setSelectionRange(7,13);
+  const original = composer.current!;
+  act(() => { expect(original.insert?.('idea')).toBe(true); });
+  expect(input.value).toBe('before idea after');
+  view.rerender(field('idea-b'));
+  expect(original.insert?.('stale')).toBe(false);
+  expect(input.value).toBe('');
+  expect(conversation.send).not.toHaveBeenCalled();
+});

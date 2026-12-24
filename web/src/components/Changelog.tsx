@@ -1,11 +1,35 @@
-import { CHANGELOG } from '../changelog.js';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangelogEntry } from '../changelog.js';
 import { t, getLangCode } from '../i18n';
 
-// Full-screen "What's new" page — a read-only list of every release (newest first). Opened from Settings;
-// App marks the latest entry seen on open (clearing the unread dot). The separate pre-upgrade notice in
-// Settings is intentionally compact; this page remains the complete historical record.
-export default function Changelog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  if (!open) return null;
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  onRead?: () => void;
+}
+
+export default function Changelog({ open, onClose, onRead }: Props) {
+  return open ? <ReleasePage onClose={onClose} onRead={onRead} /> : null;
+}
+
+function ReleasePage({ onClose, onRead }: { onClose: () => void; onRead: Props['onRead'] }) {
+  const [entries, setEntries] = useState<ChangelogEntry[] | null>(null);
+  const read = useRef(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void import('../changelog.js').then(
+      ({ CHANGELOG }) => { if (active) setEntries(CHANGELOG); },
+      () => { if (active) setFailed(true); },
+    );
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (entries && !read.current) {
+      read.current = true;
+      onRead?.();
+    }
+  }, [entries, onRead]);
   return (
     <div className="settings-page changelog-page" role="dialog" aria-label={t('changelog.title')} aria-modal="true">
       <header className="settings-page-head">
@@ -16,7 +40,12 @@ export default function Changelog({ open, onClose }: { open: boolean; onClose: (
       <div className="settings-page-body">
         <main className="settings-page-content detail changelog-page-content">
           <div className="changelog-list settings-page-list">
-            {CHANGELOG.map((rel) => {
+            {failed ? <div role="alert">
+              <p>{t('changelog.load_error')}</p>
+              <button type="button" className="fontbtn" onClick={() => window.location.reload()}>
+                {t('settings.reload_app')}
+              </button>
+            </div> : !entries ? <p role="status">{t('common.loading')}</p> : entries.map((rel) => {
               // items is { zh, en }; fall back across locales so a partly-translated entry still shows.
               const items = rel.items[getLangCode()] || rel.items.en || rel.items.zh || [];
               // Header: "v0.9.1 · 2026-07-06" for public releases; the localized label ("早期内测") for

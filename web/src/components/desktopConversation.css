@@ -1,0 +1,13 @@
+/* Keep both backgrounds and the scrollbar full width. Percentages resolve
+ against the actual conversation column after either sidebar takes space. */
+.app[data-split] .conversation-page {
+  --conversation-width: 920px;
+  --conversation-gutter: max(12px, (100% - var(--conversation-width)) / 2);
+}
+.app[data-split] .conversation-page :is(.chat-scroll, .chat-composer) {
+  padding-inline: var(--conversation-gutter);
+  min-width: 0;
+}
+.app[data-split] .conversation-page .chat-them { padding-inline: 0; }
+.app[data-split] .conversation-page .chat-jump { right: var(--conversation-gutter); }
+.app[data-split] .conversation-page .cc-notice { max-width: min(var(--conversation-width), 100% - 24px); }

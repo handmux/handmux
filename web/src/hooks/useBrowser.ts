@@ -227,6 +227,8 @@ export function useBrowser({ enabled = true, browserProxy = false }: UseBrowserO
   const bindingPromises = useRef(new Map<string, BrowserBindingRequest>());
   const proxyGeneration = useRef<ProxyGeneration | null>(null);
   const openSequence = useRef(0);
+  // Supersede pending reveals independently of openUrl, which owns a real tab.
+  const revealSequence = useRef(0);
   const navigateSequence = useRef(new Map<string, number>());
   const navigateQueues = useRef(new Map<string, Promise<unknown>>());
   const pendingUrlRef = useRef<PendingBrowserUrl | null>(pendingUrl);
@@ -254,6 +256,7 @@ export function useBrowser({ enabled = true, browserProxy = false }: UseBrowserO
     setActiveId(value);
   }, []);
   const commitOpen = useCallback((value: boolean): void => {
+    revealSequence.current += 1;
     openRef.current = value;
     setOpenState(value);
   }, []);
@@ -452,11 +455,11 @@ export function useBrowser({ enabled = true, browserProxy = false }: UseBrowserO
     return ensureBinding(id, { force: true });
   }, [commitTabs, ensureBinding]);
 
-  const refreshProxyStatus = useCallback(async () => {
+  const refreshProxyStatus = useCallback(async (reveal?: number) => {
     if (!enabled || !accessEnabled || !browserProxy) return;
     try {
       const status = parseProxyStatus(await getBrowserProxyStatus());
-      if (status.generation == null) return;
+      if (status.generation == null || (reveal !== undefined && reveal !== revealSequence.current)) return;
       const changed = proxyGeneration.current != null && proxyGeneration.current !== status.generation;
       proxyGeneration.current = status.generation;
       if (changed) {
@@ -640,8 +643,13 @@ export function useBrowser({ enabled = true, browserProxy = false }: UseBrowserO
   const setOpen = useCallback(async (visible: boolean): Promise<boolean> => {
     if (visible && !accessEnabled) { setConsentOpen(true); return false; }
     const active = tabsRef.current.find((tab) => tab.id === activeRef.current);
-    if (visible && !historyRef.current && active?.mode === 'proxy') await refreshProxyStatus();
-    if (activeRef.current && !historyRef.current) {
+    if (visible && !historyRef.current && active?.mode === 'proxy') {
+      const reveal = ++revealSequence.current;
+      await refreshProxyStatus(reveal);
+      if (reveal !== revealSequence.current) return false;
+    }
+    // Cancelling a pending reveal must not restart a hidden tab's expiry timer.
+    if ((visible || openRef.current) && activeRef.current && !historyRef.current) {
       commitTabs((current) => current.map((tab) => (
         tab.id === activeRef.current ? (visible ? { ...tab, deadline: null } : hideTab(tab)) : tab
       )));

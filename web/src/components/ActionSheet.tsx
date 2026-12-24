@@ -1,3 +1,4 @@
+import { useMenuPanel } from '../overlays/desktopMenu.js';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
@@ -42,6 +43,7 @@ export default function ActionSheet({
   children = null,
   className = '',
 }: ActionSheetProps) {
+  const panel = useMenuPanel(open);
   const [armed, setArmed] = useState<string | null>(null); // key of the confirm action currently armed
   useEffect(() => { if (!open) setArmed(null); }, [open]);
   if (!open) return null;
@@ -70,7 +72,16 @@ export default function ActionSheet({
   return (
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
-      <div className={`settings-card bind-session-sheet action-sheet${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
+      <div ref={panel} onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        if (!(event.target instanceof HTMLButtonElement)) return;
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.sheet-action:not(:disabled)'));
+        if (!buttons.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const next = buttons.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+        buttons[(next + buttons.length) % buttons.length]?.focus();
+      }} className={`settings-card bind-session-sheet action-sheet${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
         <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
           <span className="bind-sheet-back is-hidden" aria-hidden="true" />

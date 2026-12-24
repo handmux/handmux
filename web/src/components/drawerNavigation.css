@@ -1,0 +1,72 @@
+/* Group visibility is independent from individual project and session disclosure. */
+#session-drawer .drawer-section-heading {
+  margin: 0;
+  color: rgba(235,235,245,.62);
+  font-size: 13px;
+  font-weight: 500;
+}
+#session-drawer .drawer-section-heading button {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 44px;
+  padding: 0 12px; border: 0; background: transparent; color: inherit; font: inherit;
+  cursor: pointer; touch-action: manipulation;
+}
+#session-drawer .drawer-section-heading svg { width: 12px; height: 12px; }
+#session-drawer .drawer-section-count { font-variant-numeric: tabular-nums; font-size: 12px; }
+#session-drawer .session-sections { padding-block: 0 4px; }
+#session-drawer .session-section-header { padding-inline: 12px 2px; }
+#session-drawer .session-section-title { flex: 1; max-width: none; height: 44px; }
+#session-drawer .session-section-toggle { color: inherit; }
+#session-drawer :is(.session-section-new, .session-section-menu, .session-window-menu, .session-window-pane-trigger) {
+  margin: 0; min-width: 44px; height: 44px;
+}
+#session-drawer .session-window-row { min-height: 44px; padding-block: 0; padding-right: 2px; gap: 6px; }
+#session-drawer .drawer-bind-footer { padding-inline: 6px; gap: 0; }
+#session-drawer .drawer-bind { flex: 1; gap: 6px; justify-content: center; line-height: 1.25; }
+#session-drawer .drawer-bind span { flex: 0 1 auto; overflow-wrap: anywhere; }
+#session-drawer .drawer-bind svg { flex: none; }
+#session-drawer :is(button, [role=button]):focus-visible {
+  outline: 2px solid var(--blue); outline-offset: -3px; border-radius: 8px;
+}
+.drawer-project-menu .sheet-action.danger { margin-top: 8px; }
+
+#session-drawer[data-navigation="desktop"] [data-insert] { position: relative; }
+#session-drawer[data-navigation="desktop"] [data-insert]::after {
+  content: ""; position: absolute; inset-inline: 6px; height: 2px;
+  background: var(--blue); pointer-events: none;
+}
+#session-drawer [data-insert="before"]::after { top: 0; }
+#session-drawer [data-insert="after"]::after { bottom: 0; }
+#session-drawer[data-navigation="desktop"] [draggable=true] { cursor: pointer; }
+#session-drawer[data-navigation="desktop"] .session-window-actions button { cursor: pointer; }
+#session-drawer[data-navigation="desktop"] .session-window-row:not(.is-current):hover,
+#session-drawer[data-navigation="desktop"] .session-section-header:hover { background: #ffffff0c !important; }
+#session-drawer[data-navigation="desktop"] .session-window-actions button:hover {
+  border-radius: 7px; background: #ffffff14 !important; color: white;
+}
+@media (hover: hover) and (pointer: fine) {
+  #session-drawer[data-navigation="desktop"] .drawer-section-heading button {
+    padding-inline: var(--nav-padding); min-height: var(--nav-height); gap: var(--nav-gap);
+  }
+  #session-drawer[data-navigation="desktop"] .drawer-section-heading button:hover { color: white; }
+  #session-drawer[data-navigation="desktop"] :is(.session-section-header, .session-section-title, .session-section-toggle,
+    .session-section-new, .session-section-menu, .session-window-menu, .session-window-row) {
+    height: var(--nav-height); min-height: var(--nav-height);
+  }
+  #session-drawer[data-navigation="desktop"] .session-section-header { padding-inline-start: var(--nav-padding); }
+  #session-drawer[data-navigation="desktop"] .session-window-row {
+    padding-inline-start: calc(var(--nav-padding) + var(--nav-indent)); gap: var(--nav-gap);
+  }
+  #session-drawer[data-navigation="desktop"] .session-window-inbox-dot { left: var(--nav-padding); }
+  #session-drawer[data-navigation="desktop"] .session-section-icon { margin-inline-end: var(--nav-gap); }
+  #session-drawer[data-navigation="desktop"] .session-section + .session-section { margin-top: var(--nav-section); }
+  #session-drawer[data-navigation="desktop"] :is(.session-section-new, .session-section-menu, .session-window-menu) {
+    min-width: var(--nav-height);
+  }
+  #session-drawer[data-navigation="desktop"] .session-section-header:not(:hover):not(:focus-within) :is(
+    .drawer-add-item, section[data-session-name] .session-section-new) {
+    opacity: 0; pointer-events: none;
+  }
+}
+.app[data-device="desktop"] .project-add-all .sheet-action:nth-of-type(3) {
+  margin-block-start: 5px; border-top: 1px solid #ffffff24;
+}

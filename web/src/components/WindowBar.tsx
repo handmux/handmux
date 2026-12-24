@@ -1,5 +1,9 @@
+import { useEscapeLayer } from '../hooks/useEscapeLayer.js';
+import { createPortal } from 'react-dom';
+import './desktopWindowBar.css';
 import { isRexPaneAddress, terminalPaneNavigationLabel, terminalWindowLabel } from '../terminalSessions.js';
-import type { PaneSplitRatios } from '../../../server/src/terminalBackendProtocol.js';
+import type { WorkspacePane, WorkspaceWindow } from '../workspace/types.js';
+export type { WorkspacePane, WorkspaceWindow } from '../workspace/types.js';
 import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
@@ -19,34 +23,14 @@ import { t } from '../i18n';
 import LensSwitch from './LensSwitch.jsx';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import type { PaneLayoutCell, PaneLayoutSource } from '../paneLayout.js';
+import type { PaneLayoutCell } from '../paneLayout.js';
 import type { WorkspaceLens } from './LensSwitch.jsx';
-
-export interface WorkspaceWindow {
-  id: string;
-  name?: string | null;
-  autoName?: string;
-  active?: boolean;
-  panes: number;
-  activePaneId?: string;
-  width?: number;
-  height?: number;
-  paneList?: WorkspacePane[];
-}
-
-export interface WorkspacePane extends PaneLayoutSource {
-  name?: string;
-  paneType?: string;
-  renderable?: boolean;
-  splitRatios?: PaneSplitRatios;
-  agentIdentityPending?: boolean;
-  agent?: string | null;
-}
 
 type AgentMap = Readonly<Record<string, string | null | undefined>>;
 type PaneInboxMap = Readonly<Record<string, InboxView | null | undefined>>;
 
 export interface WindowBarProps {
+  desktop?: boolean;
   leading?: ReactNode;
   windows: readonly WorkspaceWindow[];
   windowsLoading?: boolean;
@@ -94,7 +78,7 @@ interface WindowTabProps {
 function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: WindowTabProps) {
   const lp = useLongPress<HTMLButtonElement>(onManage ? () => onManage(win) : undefined, { onClick: () => onSelect(win) });
   return (
-    <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}${win.panes > 1 ? ' win-multi' : ''}`} {...(onManage ? lp : { onClick: () => onSelect(win) })}
+    <button data-win={win.id} aria-current={active || undefined} className={`win-tab ${active ? 'active' : ''}${win.panes > 1 ? ' win-multi' : ''}`} {...(onManage ? lp : { onClick: () => onSelect(win) })}
       onPointerDown={event => {
         // Selecting a tab must not hand the current terminal input's focus to a button.
         if (event.cancelable) event.preventDefault();
@@ -424,7 +408,93 @@ function PaneTab({
   );
 }
 
+// The desktop picker stays in the title, including narrow desktop windows.
+function useDesktopSlot(desktop: boolean) {
+  const [target, setTarget] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setTarget(desktop ? document.getElementById('desktop-window-slot') : null);
+  }, [desktop]);
+  return desktop ? target : null;
+}
+
+function WindowPicker({ current, children }: { current: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const timer = useRef<number>();
+  const pendingFocus = useRef<'first' | 'last' | null>(null);
+  const cancel = () => window.clearTimeout(timer.current);
+  function close() {
+    cancel();
+    pendingFocus.current = null;
+    setOpen(false);
+  }
+  function options() {
+    return [...(picker.current?.querySelectorAll<HTMLButtonElement>('[data-win]') ?? [])];
+  }
+  useEscapeLayer(open, () => {
+    if (picker.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
+    close();
+  });
+  useEffect(() => cancel, []);
+  useLayoutEffect(() => {
+    if (!open || !pendingFocus.current) return;
+    const items = options();
+    items[pendingFocus.current === 'last' ? items.length-1 : 0]?.focus();
+    pendingFocus.current = null;
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !picker.current?.contains(event.target)) close();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+    };
+  }, [open]);
+  return (
+    <div className="window-picker" ref={picker}
+      onPointerEnter={event => {
+        cancel();
+        if (event.pointerType === 'mouse' && !open) timer.current = window.setTimeout(() => setOpen(true), 180);
+      }}
+      onPointerLeave={event => {
+        cancel();
+        if (event.pointerType === 'mouse' && !picker.current?.contains(document.activeElement)) {
+          timer.current = window.setTimeout(close, 210);
+        }
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+        const down = event.key === 'ArrowDown';
+        if (!open) {
+          pendingFocus.current = down ? 'first' : 'last';
+          setOpen(true);
+          return;
+        }
+        const items = options();
+        const index = items.findIndex(item => item === event.target);
+        items[index < 0 ? (down ? 0 : items.length-1) : (index + (down ? 1 : -1) + items.length) % items.length]?.focus();
+      }}>
+      <button type="button" ref={trigger} aria-expanded={open} className="window-picker-trigger"
+        onPointerDown={event => event.preventDefault()} onClick={() => { cancel(); setOpen(!open); }}>
+        {current}<span className={`dd-caret${open ? ' open' : ''}`}><ChevronDownIcon /></span>
+      </button>
+      {open && <div className="dd-menu" onClick={event => {
+        if (event.target instanceof Element && event.target.closest('button')) close();
+      }}>{children}</div>}
+    </div>
+  );
+}
+
 export default function WindowBar({
+  desktop = false,
   windowsLoading = false,
   leading,
   windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
@@ -432,6 +502,7 @@ export default function WindowBar({
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
   newWindowLabel = t('windowbar.newWindow'), newWindowDisabled = false, managementEnabled = true,
 }: WindowBarProps) {
+  const slot = useDesktopSlot(desktop);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [closeMapRequest, setCloseMapRequest] = useState(0);
   const manageWindow = (window: WorkspaceWindow): void => {
@@ -445,7 +516,7 @@ export default function WindowBar({
   useLayoutEffect(() => {
     const strip = scrollRef.current;
     const previousWindowId = previousWindowIdRef.current;
-    if (!strip) return;
+    if (!strip) { previousWindowIdRef.current = null; return; }
 
     // Management/reorder tracking has priority over selection reveal. Both effects used to run
     // independently, which let the later current-tab reveal undo the tab position requested by
@@ -459,53 +530,68 @@ export default function WindowBar({
     if (!tab) return;
     previousWindowIdRef.current = currentWindowId;
     tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: trackWindowId || previousWindowId === null ? 'auto' : 'smooth' });
-  }, [currentWindowId, trackWindowId, windows]);
+  }, [currentWindowId, trackWindowId, windows, slot]);
+
+  const agentFor = (w: WorkspaceWindow) => {
+    const active = w.id === currentWindowId;
+    const mappedAgent = Object.hasOwn(windowAgents, w.id) ? windowAgents[w.id]
+      : active ? currentAgent || undefined : undefined;
+    return active ? navigationPaneAgent(panes.find(pane => pane.id === currentPaneId), mappedAgent) : mappedAgent;
+  };
+  const current = windows.find(w => w.id === currentWindowId);
+  const paneTab = current && panes.length > 1 ? (
+    <PaneTab key={current.id} window={current} icon={windowIcons[current.id]}
+      panes={panes} paneAgents={paneAgents} paneInboxViews={paneInboxViews}
+      currentPaneId={currentPaneId} agent={agentFor(current)}
+      onManage={managementEnabled ? manageWindow : undefined}
+      {...(onManagePane ? { onManagePane } : {})}
+      onSelectPane={onSelectPane}
+      {...(onBeforePaneMapOpen ? { onBeforePaneMapOpen } : {})}
+      paneSheetOpen={paneSheetOpen} openMapFor={openMapFor} closeMapRequest={closeMapRequest}
+      {...(onMapOpened ? { onMapOpened } : {})}
+      {...(onPaneMapOpenChange ? { onPaneMapOpenChange } : {})}
+    />
+  ) : null;
+  // Inline menu rows have a dedicated management button, so holding one must not
+  // open a second modal while the window picker is still active.
+  const tab = (w: WorkspaceWindow) => (
+    <WindowTab key={w.id} icon={windowIcons[w.id]} window={w} active={w === current}
+      agent={agentFor(w)} onSelect={onSelectWindow} onManage={!slot && managementEnabled ? manageWindow : undefined} />
+  );
+  const add = managementEnabled && (
+    <button className="win-tab win-new" onClick={onNewWindow} disabled={newWindowDisabled}
+      aria-label={newWindowLabel} title={newWindowLabel}>＋</button>
+  );
+  if (slot) {
+    return createPortal(
+      <div className="windowbar" aria-busy={windowsLoading || undefined}>
+        <span aria-hidden="true" className="window-path-divider">/</span>
+        {windowsLoading ? <span>{t('common.loading')}</span> : windows.length > 0 && (
+          <WindowPicker key={`picker-${currentWindowId}`} current={current ? <>
+            {windowIcons[current.id] ?? <NavigationMark agent={agentFor(current)} />}
+            <span className="window-picker-name" title={terminalWindowLabel(current)}>{terminalWindowLabel(current)}</span>
+          </> : t('drawer.sessionWindowTitle')}>
+            {windows.map(w => (
+              <div className="window-picker-row" key={w.id}>
+                {tab(w)}
+                {managementEnabled && <button type="button" className="window-picker-manage"
+                  aria-label={`${t('app.manageWindow')} ${terminalWindowLabel(w)}`} title={t('app.manageWindow')}
+                  onClick={() => manageWindow(w)}>⋯</button>}
+              </div>
+            ))}
+          </WindowPicker>
+        )}
+      </div>, slot,
+    );
+  }
 
   return (
     <div className="windowbar">
       {leading != null && <div className="windowbar-leading">{leading}</div>}
       <div className="windowbar-scroll" ref={scrollRef} aria-busy={windowsLoading || undefined}>
         {windowsLoading && <span className="win-tab">{t('common.loading')}</span>}
-        {windows.map((w) => {
-          const active = w.id === currentWindowId;
-          const mappedAgent = Object.hasOwn(windowAgents, w.id) ? windowAgents[w.id]
-            : active ? currentAgent || undefined : undefined;
-          const agent = active ? navigationPaneAgent(panes.find(pane => pane.id === currentPaneId), mappedAgent) : mappedAgent;
-          if (active && panes.length > 1) {
-            return (
-              <PaneTab
-                key={w.id}
-                window={w}
-                icon={windowIcons[w.id]}
-                panes={panes}
-                paneAgents={paneAgents}
-                paneInboxViews={paneInboxViews}
-                currentPaneId={currentPaneId}
-                agent={agent}
-                onManage={managementEnabled ? manageWindow : undefined}
-                {...(onManagePane ? { onManagePane } : {})}
-                onSelectPane={onSelectPane}
-                {...(onBeforePaneMapOpen ? { onBeforePaneMapOpen } : {})}
-                paneSheetOpen={paneSheetOpen}
-                openMapFor={openMapFor}
-                closeMapRequest={closeMapRequest}
-                {...(onMapOpened ? { onMapOpened } : {})}
-                {...(onPaneMapOpenChange ? { onPaneMapOpenChange } : {})}
-              />
-            );
-          }
-          return (
-            <WindowTab icon={windowIcons[w.id]}
-              key={w.id}
-              window={w}
-              active={active}
-              agent={agent}
-              onSelect={onSelectWindow}
-              onManage={managementEnabled ? manageWindow : undefined}
-            />
-          );
-        })}
-        {managementEnabled && <button className="win-tab win-new" onClick={onNewWindow} disabled={newWindowDisabled} aria-label={newWindowLabel} title={newWindowLabel}>＋</button>}
+        {windows.map(w => w === current && paneTab ? paneTab : tab(w))}
+        {add}
       </div>
       {/* The 对话 lens is experimental (Settings opt-in): no switch until it's enabled. */}
       {chatLensEnabled && <LensSwitch value={lens} onChange={onLensChange} />}

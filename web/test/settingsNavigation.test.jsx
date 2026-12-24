@@ -105,8 +105,8 @@ describe('Settings full-screen navigation', () => {
     const body = container.querySelector('.settings-page-body');
     body.scrollTop = 180;
 
-    act(() => row('键盘模式').click());
-    expect(container.querySelector('.settings-page-head h1').textContent).toBe('键盘模式');
+    act(() => row('设备模式').click());
+    expect(container.querySelector('.settings-page-head h1').textContent).toBe('设备模式');
     expect(onClose).not.toHaveBeenCalled();
 
     act(() => container.querySelector('.settings-page-back').click());
@@ -129,4 +129,24 @@ describe('Settings full-screen navigation', () => {
     render(true);
     expect(container.querySelector('.settings-page-body').scrollTop).toBe(0);
   });
+});
+
+it('indexes the continuous settings list on desktop and keeps the same settings page on tablet', () => {
+  const close = vi.fn();
+  const show = deviceMode => act(() => root.render(<Settings open deviceMode={deviceMode} onClose={close} termRef={termRef} />));
+  show('desktop');
+  const body = container.querySelector('.settings-page-body');
+  const sections = body.querySelectorAll('.settings-page-group');
+  const links = container.querySelectorAll('.settings-index button');
+  expect(links.length).toBe(7);
+  const target = sections[2];
+  target.scrollIntoView = vi.fn();
+  act(() => links[2].click());
+  expect(target.scrollIntoView).toHaveBeenCalledOnce();
+  expect(row('诊断信息')).toBeTruthy();
+  show('tablet');
+  expect(container.querySelector('.settings-page-body')).toBe(body);
+  expect(container.querySelector('.settings-index')).toBeTruthy();
+  show('mobile');
+  expect(container.querySelector('.settings-index')).toBeNull();
 });

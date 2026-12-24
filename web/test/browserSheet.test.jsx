@@ -1590,3 +1590,111 @@ describe('BrowserSheet', () => {
     expect(model.navigateTab).not.toHaveBeenCalled();
   });
 });
+
+describe('docked browser', () => {
+  it('moves the desktop width and zoom controls without replacing the frame or proxy choices', async () => {
+    const resize = mockBrowserSize(1024);
+    const model = browser();
+    await act(() => root.render(<OverlayProvider><BrowserSheet desktop docked browser={model} staticPreview={staticPreview()} /></OverlayProvider>));
+    const frame = document.querySelector('.browser-pane.active iframe');
+    expect(document.querySelector('.browser-inline-controls .browser-view-segment')).toBeTruthy();
+    click(document.querySelector('.browser-zoom-stepper button[aria-label="放大"]'));
+    click(document.querySelector('.browser-options-trigger'));
+    expect(document.querySelector('.browser-options-card .browser-zoom-stepper')).toBeNull();
+    expect(document.querySelector('.browser-options-card .browser-site-version-row')).toBeTruthy();
+    resize(390);
+    expect(document.querySelector('.browser-inline-controls')).toBeNull();
+    expect(document.querySelector('.browser-options-card .browser-zoom-value').textContent).toBe('110%');
+    expect(document.querySelector('.browser-pane.active iframe')).toBe(frame);
+    expect(model.navigateTab).not.toHaveBeenCalled();
+  });
+
+  const renderDocked = (model, preview = staticPreview()) => act(() => root.render(
+    <OverlayProvider><BrowserSheet docked browser={model} staticPreview={preview} /></OverlayProvider>,
+  ));
+
+  it('keeps access opt-in local to the column and leaves the main workspace interactive', async () => {
+    const model = browser({ open: false, consentOpen: true, accessEnabled: false });
+    await renderDocked(model);
+    const sheet = document.querySelector('.browser-sheet.desktop-tool-sheet.browser-consent');
+    expect(sheet.getAttribute('role')).toBe('region');
+    expect(sheet.hasAttribute('aria-modal')).toBe(false);
+    expect(model.enableAccess).not.toHaveBeenCalled();
+    click(sheet.querySelector('.browser-consent-actions button'));
+    expect(model.cancelAccess).toHaveBeenCalledOnce();
+    click(sheet.querySelector('.browser-consent-enable'));
+    expect(model.enableAccess).toHaveBeenCalledOnce();
+  });
+
+  it.each(['direct', 'proxy', 'static'])('retains the %s iframe and its zoom while docking, resizing and reopening', async mode => {
+    const resize = mockBrowserSize(320);
+    const model = browser({ tabs: [{ ...tabs[0], mode: mode === 'static' ? 'direct' : mode }] });
+    const tab = { name: 'docs', dir: '/tmp/docs', status: 'ready', url: '/preview/docs/' };
+    const preview = staticPreview(mode === 'static' ? { selected: true, tabs: [tab], shownPreview: tab } : {});
+    await renderDocked(model, preview);
+    const frame = document.querySelector('.browser-pane.active iframe');
+    expect(frame.style.width).toBe('320px');
+    expect(document.querySelectorAll('.browser-head-button')).toHaveLength(1);
+    click(document.querySelector('.browser-options-trigger'));
+    click(document.querySelectorAll('.browser-width-row button')[1]);
+    click(document.querySelector('.browser-zoom-stepper button[aria-label="放大"]'));
+    resize(1100);
+    await render(model, preview);
+    expect(document.querySelectorAll('.browser-head-button')).toHaveLength(2);
+    expect(document.querySelector('.browser-pane.active iframe')).toBe(frame);
+    expect(frame.style.width).toBe('1280px');
+    expect(frame.style.transform).toBe(`scale(${1100 / 1280 * 1.1})`);
+    await renderDocked({ ...model, open: false }, preview);
+    expect(frame.closest('.browser-sheet').hasAttribute('inert')).toBe(true);
+    await renderDocked(model, preview);
+    resize(420);
+    expect(document.querySelector('.browser-pane.active iframe')).toBe(frame);
+    expect(frame.closest('.browser-sheet').hasAttribute('inert')).toBe(false);
+    expect(frame.style.transform).toBe(`scale(${420 / 1280 * 1.1})`);
+    expect(model.navigateTab).not.toHaveBeenCalled();
+  });
+
+  it('dismisses menus locally and never redirects a workspace Escape back to the browser', async () => {
+    const editor = document.createElement('textarea');
+    document.body.appendChild(editor);
+    try {
+      await renderDocked(browser());
+      const trigger = document.querySelector('.browser-mode-switch');
+      click(trigger);
+      const escape = target => act(() => target.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      ));
+      escape(document.activeElement);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(trigger);
+      click(trigger);
+      act(() => editor.focus());
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      escape(editor);
+      expect(document.activeElement).toBe(editor);
+      const options = document.querySelector('.browser-options-trigger');
+      click(options);
+      escape(options);
+      expect(document.activeElement).toBe(options);
+      expect(document.querySelector('.browser-options-card')).toBeNull();
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it('prevents a hidden confirmation from trapping workspace focus and keeps modals outside the narrow column', async () => {
+    const model = browser();
+    await renderDocked(model);
+    click(document.querySelector('.browser-options-trigger'));
+    click(document.querySelector('.browser-options-danger'));
+    const dialog = document.querySelector('.browser-profile-confirm');
+    expect(dialog.closest('.desktop-tool-sheet')).toBeNull();
+    await renderDocked({ ...model, open: false });
+    expect(document.querySelector('.browser-profile-confirm')).toBeNull();
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(false);
+    await renderDocked(model);
+    expect(document.querySelector('.browser-profile-confirm')).toBeNull();
+  });
+});

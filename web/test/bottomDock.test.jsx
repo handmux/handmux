@@ -507,11 +507,11 @@ describe('BottomDock', () => {
     expect(container.querySelector('.cmd-panel')).toBe(null);
   });
 
-  it('tapping a history row re-sends it (tap = send)', async () => {
+  it('executes a history command only through the dedicated button', async () => {
     render({ pane: '%1', agent: 'claude', onAuthFail: vi.fn(), onKey: vi.fn(), onText: vi.fn(), recent: ['ls -la'] });
     fire(container.querySelector('.input-history'), 'click'); // 历史 opens the drawer
     const row = [...container.querySelectorAll('.cmd-text')].find((n) => n.textContent === 'ls -la');
-    fire(row, 'click');
+    fire(row.closest('.cmd-row').querySelector('.cmd-execute'), 'click');
     await act(async () => {});
     expect(sendText).toHaveBeenCalledWith('%1', 'ls -la', true);
   });
@@ -520,8 +520,13 @@ describe('BottomDock', () => {
     render({ pane: '%1', agent: 'claude', onAuthFail: vi.fn(), onKey: vi.fn(), onText: vi.fn(), recent: ['/compact'] });
     fire(container.querySelector('.input-history'), 'click');
     const row = [...container.querySelectorAll('.cmd-text')].find((n) => n.textContent === '/compact');
-    act(() => row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
-    expect(container.querySelector('.input-text').value).toBe('/compact');
+    const input = container.querySelector('.input-text');
+    typeInto(input, 'aXb');
+    input.setSelectionRange(1,2);
+    fire(row,'click');
+    fire(row,'click');
+    fire(row,'dblclick');
+    expect(input.value).toBe('a/compactb');
     expect(sendText).not.toHaveBeenCalled();
   });
 
@@ -702,6 +707,16 @@ describe('BottomDock', () => {
     });
     expect(sendText).toHaveBeenCalledWith('%1', 'git status', true);
     expect(onSent).toHaveBeenCalledWith('git status');
+  });
+
+  it('reveals the touch draft page before focusing it from a tablet keyboard shortcut', async () => {
+    const ref = { current: null };
+    await render({pane:'%1', ref});
+    expect(container.querySelector('.bottom-dock').dataset.dockMode).toBe('command');
+    act(() => ref.current.focusComposer());
+    expect(container.querySelector('.bottom-dock').dataset.dockMode).toBe('agent');
+    expect(document.activeElement).toBe(container.querySelector('.input-text'));
+    expect(sendText).not.toHaveBeenCalled();
   });
 
   it('desktop unified mode shows the existing chat page with every existing capability', () => {

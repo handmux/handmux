@@ -1,3 +1,4 @@
+import { insertAt } from './components/desktopNavigationOrder.js';
 import { parseIdeas, type Idea } from './ideas';
 
 type PlainMap = Record<string, unknown>;
@@ -189,6 +190,14 @@ export function removeBoundSession(name: string): string[] {
 
 // Reorder the device's pinned sessions in the same vertical order shown by the drawer.
 // This is local-only: tmux has no meaningful global session order to mutate.
+export function reorderBoundSessions(visible: string[], name: string, destination: number): string[] {
+  const current = getBoundSessions();
+  const next = insertAt(current, visible, name, destination);
+  if (!next) return current;
+  localStorage.setItem(BOUND_KEY, JSON.stringify(next));
+  return next;
+}
+
 export function moveBoundSession(name: string, direction: 'up' | 'down', neighbor?: string): string[] {
   const list = getBoundSessions();
   const index = list.indexOf(name);
@@ -866,7 +875,11 @@ export function setIdeas(session: string, windowName: string, list: readonly Ide
 // Changelog read-state: the id of the latest entry the user has opened. The "new features" entry
 // shows an unread dot while the newest changelog id differs from this.
 export const getChangelogSeen = () => localStorage.getItem(CHANGELOG_SEEN_KEY);
-export const setChangelogSeen = (v: string): void => { if (v) localStorage.setItem(CHANGELOG_SEEN_KEY, v); };
+export function setChangelogSeen(version: string): void {
+  if (!version) return;
+  try { localStorage.setItem(CHANGELOG_SEEN_KEY, version); }
+  catch { /* App keeps the badge cleared for this visit even when storage is full. */ }
+}
 
 // The npm "latest" version the user has already acknowledged (opening Settings once). The gear's update dot
 // stays off for this version even if they never upgrade — it only relights when npm publishes a newer one.

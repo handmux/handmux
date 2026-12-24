@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 type Tool = 'files' | 'git';
 
@@ -8,24 +8,28 @@ export interface ProjectToolDirectory {
   message?: string;
 }
 
-interface Opening {
-  owner: string;
-  kind: Tool;
-}
-
-export function useProjectDirectoryTool(owner: string | null, rootPath: string | null, message: string | null) {
-  const nextOpening = useRef(0);
-  const [opening, setOpening] = useState<(Opening & {id: number}) | null>(null);
-  const activeOpening = opening?.owner === owner ? opening : null;
-  if (opening && !activeOpening) setOpening(null);
-  const active = useMemo<(ProjectToolDirectory & {kind: Tool}) | null>(() => activeOpening && ({
-    owner: JSON.stringify([activeOpening.owner, activeOpening.id]),
-    kind: activeOpening.kind,
-    path: rootPath,
-    ...(message ? {message} : {}),
-  }), [activeOpening, rootPath, message]);
-  const open = (kind: Tool) => {
-    if (owner) setOpening({owner, kind, id: ++nextOpening.current});
+export function useProjectDirectoryTool(owner: string | null, rootPath: string | null, message: string | null,
+  docked: boolean, navigation: string) {
+  // A resize changes presentation only. Navigation closes a mobile sheet, while
+  // desktop remembers each project's tool without caching paths or credentials.
+  const [choices, setChoices] = useState(new Map<string, Tool>());
+  const [previous, setPrevious] = useState(navigation);
+  if (previous !== navigation) {
+    setPrevious(navigation);
+    if (!docked && choices.size) setChoices(new Map());
+  }
+  const kind = owner ? choices.get(owner) : undefined;
+  const directory = useMemo(() => owner ? {
+    owner, path: rootPath, ...(message ? {message} : {}),
+  } : null, [owner, rootPath, message]);
+  const choose = (nextKind?: Tool) => {
+    if (!owner) return;
+    setChoices(previous => {
+      const next = new Map(previous);
+      if (nextKind) next.set(owner, nextKind);
+      else next.delete(owner);
+      return next;
+    });
   };
-  return {active, open, close: () => setOpening(null)};
+  return {directory, kind, open: choose, close: () => choose()};
 }

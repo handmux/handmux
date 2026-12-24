@@ -166,6 +166,7 @@ const push = vi.hoisted(() => ({ getNotifications: vi.fn(), clearPaneNotificatio
 const windowBar = vi.hoisted((): { props: WindowBarProps | null; lastProps:WindowBarProps|null; renderNavigation: boolean } => ({ props: null,lastProps:null,renderNavigation: false }));
 const terminal = vi.hoisted(() => ({
   props: null as TerminalProps | null,
+  byPane:new Map<string,TerminalProps>(),
   flash: vi.fn(),
   refreshGrid: vi.fn(),
   focusInput: vi.fn(),
@@ -258,11 +259,9 @@ vi.mock('./hooks/useOverlayActivity.js', async () => {
 });
 vi.mock('./hooks/usePageScrollLock.js', () => ({ usePageScrollLock: () => {} }));
 vi.mock('./hooks/useLongPress.js', () => ({ useLongPress: (_onLongPress: unknown, options?: {onClick?: () => void}) => ({ onClick: windowBar.renderNavigation ? options?.onClick : () => {} }) }));
-vi.mock('./desktopInput.js', () => ({
-  desktopInputEnvironment: () => true,
-  getKeyboardMode: () => 'auto',
-  setKeyboardMode: vi.fn(),
-  keyboardModeUsesDesktop: () => true,
+vi.mock('./desktopInput.js', async importOriginal => ({
+  ...await importOriginal<typeof import('./desktopInput.js')>(),
+  detectDevice: () => 'desktop',
 }));
 
 vi.mock('./components/WindowBar.jsx', async original => {
@@ -290,6 +289,7 @@ vi.mock('./components/Terminal.jsx', async () => {
   return {
     default: forwardRef((props: TerminalProps, ref) => {
       terminal.props = props;
+      terminal.byPane.set(props.pane,props);
       useImperativeHandle(ref, () => ({
         flash: terminal.flash,
         refreshGrid: terminal.refreshGrid,
@@ -311,7 +311,7 @@ vi.mock('./components/Terminal.jsx', async () => {
 import App from './App.jsx';
 import { ApiError, UnauthorizedError } from './api.js';
 import { buildDeepLink } from './hashRoute.js';
-import { getBoundSessions, getIdeas, getWorkspacePromptState, setIdeas } from './storage.js';
+import { getBoundSessions, getIdeas, getWorkspacePromptState, setBrowserAccessEnabled, setIdeas } from './storage.js';
 
 const ACTIVE_SESSION = '10000000-0000-4000-8000-000000000001';
 const ACTIVE_WINDOW = '20000000-0000-4000-8000-000000000001';
@@ -380,7 +380,8 @@ const windowBarProps = (): MockWindowBarProps => {
 
 const terminalProps = (): MockTerminalProps => {
   if (!terminal.props) throw new Error('expected Terminal props');
-  return terminal.props as MockTerminalProps;
+  const active = document.querySelector<HTMLElement>('.desktop-cell[data-active]')?.dataset.pane;
+  return (active ? terminal.byPane.get(active) : terminal.props) as MockTerminalProps;
 };
 
 const requiredElement = <T extends Element = HTMLElement>(root: ParentNode, selector: string): T => {
@@ -443,6 +444,23 @@ async function renderApp() {
   return view;
 }
 
+function chooseProjectHome() {
+  const project = {id:'p',name:'Project',rootPath:'/work'} as Project;
+  projectRoleApi.getProject.mockResolvedValue(project);
+  act(()=>roleEntry.drawer!.onSelectProject!(project));
+}
+
+async function chooseIndependentSession() {
+  const session = {id:'$independent',name:'Independent'};
+  const win = {id:'@independent',name:'main',panes:1,active:true};
+  localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+  api.getPanes.mockResolvedValue([{id:'%independent',command:'sh',active:true,agent:null}]);
+  await act(async () => {
+    await roleEntry.drawer!.onSelectSession({session, windows:[win], window:win});
+  });
+  await flush();
+}
+
 async function triggerLogout() {
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
@@ -477,6 +495,7 @@ beforeEach(() => {
   push.clearPaneNotification.mockReset();
   windowBar.props = null;windowBar.lastProps=null;
   terminal.props = null;
+  terminal.byPane.clear();
   terminal.focusInput.mockReset();
   terminal.flash.mockReset();
   terminal.refreshGrid.mockReset();
@@ -541,9 +560,70 @@ afterEach(() => {
 });
 
 describe('App Project root navigation', () => {
-  it('marks a detected desktop so conversation text keeps native selection', async () => {
+  it('keeps pinned navigation independent of the temporary drawer and retains the preference on resize', async () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal('matchMedia', (query:string) => query === '(min-width: 1024px)' ? media :
+      Object.assign(new EventTarget(), {matches:false}));
     const view = await renderApp();
-    expect(view.container.querySelector('.app')?.getAttribute('data-desktop-input')).toBe('true');
+    const app = requiredElement(view.container, '.app');
+    const toggle = requiredElement(app, '.desktop-sidebar-toggle');
+    const logo = requiredElement(app, '#session-drawer .drawer-brand img');
+    expect(logo.nextElementSibling?.textContent).toBe('handmux');
+    expect(logo.parentElement?.querySelector('.drawer-settings')).toBeTruthy();
+    expect(toggle.parentElement?.firstElementChild).toBe(toggle);
+    expect(app.getAttribute('data-sidebar')).toBe('pinned');
+    expect(app.querySelector('.drawer-backdrop')).toBeNull();
+    expect(api.getOrphans).toHaveBeenCalledTimes(1);
+    await flush(16000);
+    expect(api.getOrphans).toHaveBeenCalledTimes(1);
+    fireEvent.click(toggle);
+    expect(app.getAttribute('data-sidebar')).toBe('closed');
+    const editor = document.createElement('textarea');
+    document.body.append(editor);
+    editor.focus();
+    const pointer = new Event('pointerover',{bubbles:true});
+    Object.defineProperty(pointer,'pointerType',{value:'mouse'});
+    fireEvent(toggle,pointer);
+    await flush(200);
+    expect(app.getAttribute('data-sidebar')).toBe('peek');
+    expect(requiredElement(app,'#session-drawer .drawer-brand img')).toBe(logo);
+    expect(requiredElement(app,'.desktop-sidebar-toggle')).toBe(toggle);
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor,{key:'Escape'});
+    editor.remove();
+    expect(app.getAttribute('data-sidebar')).toBe('closed');
+    const resize = (matches:boolean) => act(() => {
+      media.matches = matches;
+      media.dispatchEvent(new Event('change'));
+    });
+    resize(false);
+    expect(app.querySelector('#session-drawer .drawer-brand img')).toBe(logo);
+    fireEvent.click(requiredElement(app,'.hamburger'));
+    expect(app.querySelector('.drawer-backdrop.open')).toBeTruthy();
+    resize(true);
+    expect(app.getAttribute('data-sidebar')).toBe('closed');
+    fireEvent.click(requiredElement(app,'.desktop-sidebar-toggle'));
+    expect(app.getAttribute('data-sidebar')).toBe('pinned');
+    await flush();
+  });
+
+  it.each(['auto', 'desktop', 'mobile', 'tablet'])('chooses native selection by pointer in %s mode', async mode => {
+    localStorage.setItem('tw_keyboard_mode', mode);
+    const view = await renderApp();
+    const app = requiredElement(view.container, '.app');
+    expect(app.dataset.device).toBe(mode === 'auto' ? 'desktop' : mode);
+    const samples = document.createElement('div');
+    samples.innerHTML = '<div class="chat-scroll"><p>message</p></div><div class="tool-sheet" role="dialog"><pre>log</pre></div>';
+    app.append(samples);
+    for (const surface of Array.from(samples.children)) {
+      for (const pointerType of ['mouse', 'touch', 'mouse', 'pen']) {
+        const down = new Event('pointerdown', {bubbles: true, cancelable: true});
+        Object.assign(down, {pointerType});
+        fireEvent(surface.firstElementChild!, down);
+        expect(surface.hasAttribute('data-mouse-selection')).toBe(pointerType === 'mouse');
+        expect(down.defaultPrevented).toBe(false);
+      }
+    }
   });
 
   it('restores the empty project perspective in the shared shell', async () => {
@@ -1111,6 +1191,24 @@ describe('App document-link transition', () => {
     return renderApp();
   }
 
+  it('reveals a linked document in place of the open web panel', async () => {
+    vi.stubGlobal('matchMedia', (query:string) => Object.assign(new EventTarget(), {
+      matches: query === '(min-width: 735px)',
+    }));
+    await renderDocumentSession();
+    fireEvent.click(requiredElement(document,'.browser-entry'));
+    await flush();
+    const app = requiredElement(document,'.app');
+    expect(app.dataset.tool).toBe('browser');
+    act(() => terminalProps().onDocLinkTap?.({kind:'doc',path:'/work/docs.md'}, 20, 30));
+    fireEvent.click(requiredElement(document,'.doclink-open'));
+    await flush();
+    expect(app.dataset.tool).toBe('files');
+    expect(document.querySelectorAll('.desktop-tool-sheet.open')).toHaveLength(1);
+    expect(api.fetchDoc).toHaveBeenCalledWith('/work/docs.md');
+    expect(requiredElement(document,'.desktop-tool-sheet.open').textContent).toContain('数据现状.md');
+  });
+
   it('dismisses the card and opens a Chinese document once without waiting for popstate', async () => {
     const view = await renderDocumentSession();
 
@@ -1187,8 +1285,20 @@ describe('App project guideline file viewer',()=>{
   function settingsPanel(){
     return requiredElement(screen.getByRole('dialog',{name:'项目设置'}),'.bind-sheet-body');
   }
-  async function openSettings(){
+  async function openSettings(dockedBrowser?: 'page' | 'consent'){
+    if (dockedBrowser) {
+      vi.stubGlobal('matchMedia', (query: string) => Object.assign(new EventTarget(), {
+        matches: query === '(min-width: 735px)' || query === '(min-width: 1024px)',
+      }));
+      setBrowserAccessEnabled(dockedBrowser === 'page');
+    }
     await openProjectHome();
+    if (dockedBrowser) {
+      fireEvent.click(requiredElement(document, '.browser-entry'));
+      await flush();
+      const browser = requiredElement(document, '.desktop-tool-sheet.browser-sheet.open');
+      expect(browser.classList.contains('browser-consent')).toBe(dockedBrowser === 'consent');
+    }
     fireEvent.click(screen.getByRole('button',{name:'项目设置'}));
     await flush();
     const panel=settingsPanel(),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
@@ -1196,7 +1306,7 @@ describe('App project guideline file viewer',()=>{
     return {panel,draft};
   }
   async function reopenViewer(){
-    await act(async()=>roleEntry.drawer!.onSwitchSession!());await flush();
+    await chooseIndependentSession();
     fireEvent.click(screen.getByRole('button',{name:'文件'}));await flush();
   }
   it('opens the single project home at the old resource position and updates it after saving settings',async()=>{
@@ -1292,6 +1402,76 @@ describe('App project guideline file viewer',()=>{
     expect(api.fetchDoc).toHaveBeenLastCalledWith(project.rootPath + '/Main.java');
     expect(requiredElement(document,'.doc-text').textContent).toBe('public class Main {}');
   });
+  it('keeps one project tool across split, cover, narrow and nested settings views', async () => {
+    localStorage.setItem('tw_chat_tone', 'light');
+    const tablet = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal('matchMedia', (query:string) => query === '(min-width: 735px)' ? tablet :
+      Object.assign(new EventTarget(), {matches:false}));
+    const resize = (matches:boolean) => act(() => {
+      tablet.matches = matches;
+      tablet.dispatchEvent(new Event('change'));
+    });
+    await openProjectHome();
+    const app = requiredElement(document, '.app');
+    const bar = within(requiredElement(app, '.topbar'));
+    const tool = (name:string) => bar.getByRole('button',{name});
+    const checkToolTone = (selector: string) => {
+      const panel = requiredElement(document, selector);
+      expect(panel.closest('.chat-tone-surface')?.getAttribute('data-chat-tone')).toBe('light');
+    };
+    fireEvent.click(tool('文件'));
+    await flush();
+    expect(tool('文件').getAttribute('aria-pressed')).toBe('true');
+    const files = requiredElement(document,'.desktop-tool-sheet.open');
+    checkToolTone('.file-manager.open');
+    const divider = screen.getByRole('separator',{name:'调整工具栏宽度'});
+    const resizeWorkspace = (width: number) => {
+      vi.stubGlobal('innerWidth', width);
+      fireEvent(window, new Event('resize'));
+    };
+    resizeWorkspace(1600);
+    fireEvent.keyDown(divider,{key:'End'});
+    expect(localStorage.getItem('tw_desktop_tool_width')).toBe('1024');
+    resizeWorkspace(1100);
+    expect(divider.getAttribute('aria-valuenow')).toBe('720');
+    resizeWorkspace(1600);
+    expect(divider.getAttribute('aria-valuenow')).toBe('1024');
+    fireEvent.keyDown(divider,{key:'Home'});
+    expect(localStorage.getItem('tw_desktop_tool_width')).toBe('320');
+    fireEvent.click(screen.getByRole('button',{name:'展开工具覆盖正文'}));
+    fireEvent.click(tool('Git'));
+    await flush();
+    expect(app.dataset.tool).toBe('git');
+    expect(app.dataset.toolExpanded).toBe('true');
+    expect(document.querySelectorAll('.desktop-tool-sheet.open')).toHaveLength(1);
+    fireEvent.keyDown(window,{key:'Escape'});
+    expect(app.dataset.toolExpanded).toBeUndefined();
+    resize(false);
+    checkToolTone('.git-sheet.open');
+    resize(true);
+    expect(app.dataset.tool).toBe('git');
+    fireEvent.click(tool('网页预览器'));
+    await flush();
+    expect(app.dataset.tool).toBe('browser');
+    checkToolTone('.browser-sheet.open');
+    fireEvent.click(tool('文件'));
+    await flush();
+    expect(requiredElement(document,'.desktop-tool-sheet.open')).toBe(files);
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));await flush();
+    fireEvent.click(within(settingsPanel()).getByRole('button', {name:'AGENTS.md'}));
+    await flush();
+    expect(files.classList.contains('desktop-tool-sheet')).toBe(false);
+    fireEvent.click(within(files).getByRole('button',{name:'最小化'}));
+    await flush();
+    expect(files.classList.contains('desktop-tool-sheet')).toBe(true);
+    fireEvent.click(within(screen.getByRole('dialog',{name:'项目设置'})).getByRole('button',{name:'关闭'}));
+    await flush();
+    expect(app.dataset.tool).toBe('files');
+    fireEvent.click(tool('文件'));
+    expect(app.dataset.tool).toBeUndefined();
+    expect(document.documentElement.style.getPropertyValue('--tool-width')).toBe('');
+  });
+
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
     await openProjectHome();
     api.fetchDir.mockImplementation(async path => ({path:path ?? '/home', home:'/home', parent:null,
@@ -1355,7 +1535,7 @@ describe('App project guideline file viewer',()=>{
     expect(api.fetchPaneCwd).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'收起'}));
     await flush();
-    await act(async () => roleEntry.drawer!.onSwitchSession!());
+    await chooseIndependentSession();
     await flush();
     expect(within(requiredElement(document,'.topbar')).getAllByRole('button').slice(2).map(button => button.title))
       .toEqual(['想法', ...tools]);
@@ -1375,8 +1555,62 @@ describe('App project guideline file viewer',()=>{
     expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
     expect(screen.getByRole('region',{name:'项目'}).scrollTop).toBe(125);
   });
-  it('hands keyboard focus to the guideline reader and restores each settings trigger on close',async()=>{
-    const {panel}=await openSettings();
+  it.each(['Git', '文件', '网页预览器'] as const)('keeps %s behind project settings and its guideline while narrowing', async tool => {
+    const split = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal('matchMedia', (query: string) => query === '(min-width: 735px)' ? split :
+      Object.assign(new EventTarget(), {matches: false}));
+    const resize = (matches: boolean) => act(() => {
+      split.matches = matches;
+      split.dispatchEvent(new Event('change'));
+    });
+    setBrowserAccessEnabled(true);
+    await openProjectHome();
+    fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button', {name:tool}));
+    await flush();
+    const dock = requiredElement(document, '.desktop-tool-sheet.open');
+    fireEvent.click(screen.getByRole('button', {name:'项目设置'}));
+    await flush();
+    api.fetchDoc.mockResolvedValueOnce({ type: 'markdown', name:'AGENTS.md', content:'# Guide' });
+    fireEvent.click(within(settingsPanel()).getByRole('button',{name:'AGENTS.md'}));
+    await flush();
+    resize(false);
+    await flush(20);
+    expect(document.querySelectorAll('.file-sheet.open')).toHaveLength(1);
+    const viewer = requiredElement(document,'.file-sheet.open[role=dialog]');
+    expect(within(viewer).getByRole('heading', {name:'Guide'})).toBeTruthy();
+    fireEvent.click(within(viewer).getByRole('button',{name:'最小化'}));
+    await flush();
+    expect(document.querySelector('.file-sheet.open')).toBeNull();
+    expect(settingsPanel()).toBeTruthy();
+    resize(true);
+    await flush();
+    expect(requiredElement(document, '.desktop-tool-sheet.open')).toBe(dock);
+  });
+  it.each([
+    {wide:false, allowed:true}, {wide:false, allowed:false},
+    {wide:true, allowed:true}, {wide:true, allowed:false},
+  ])('allows an explicit link above a guideline (wide=$wide, access=$allowed)', async ({wide, allowed}) => {
+    setBrowserAccessEnabled(allowed);
+    const {panel} = await openSettings(wide ? (allowed ? 'page' : 'consent') : undefined);
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown', name:'AGENTS.md', content:'[Site](https://example.org/)'});
+    fireEvent.click(within(panel).getByRole('button',{name:'AGENTS.md'}));
+    await flush();
+    const viewer = requiredElement(document,'.file-sheet.open[role=dialog]');
+    fireEvent.click(within(viewer).getByRole('link',{name:'Site'}));
+    await flush();
+    fireEvent.click(requiredElement(document,'.doclink-open'));
+    await flush();
+    const browser = requiredElement(document,'.browser-sheet.open');
+    expect(browser.classList.contains('browser-consent')).toBe(!allowed);
+    expect(browser.classList.contains('desktop-tool-sheet')).toBe(false);
+    expect(viewer.hasAttribute('aria-modal')).toBe(false);
+    if (!allowed && wide) act(() => backButtons.entries.at(-1)?.close());
+    else fireEvent.click(within(browser).getByRole('button', {name:allowed ? '收起' : '取消'}));
+    await flush();
+    expect(viewer.getAttribute('aria-modal')).toBe('true');
+  });
+  it.each(['single', 'page', 'consent'] as const)('hands keyboard focus to the guideline reader and restores each settings trigger on close (%s)', async mode => {
+    const {panel}=await openSettings(mode === 'single' ? undefined : mode);
     const footer=screen.getByRole('button',{name:'项目设置'});
     const focusFooter=vi.spyOn(footer,'focus');
     const guideline=within(panel).getByRole('button',{name:'AGENTS.md'});
@@ -1385,7 +1619,10 @@ describe('App project guideline file viewer',()=>{
     guideline.focus();
     fireEvent.click(guideline);await flush(20);
 
-    const viewer=requiredElement(document,'.file-sheet.open');
+    const viewer=requiredElement(document,'.file-sheet.open:not(.browser-sheet)');
+    expect(viewer.getAttribute('role')).toBe('dialog');
+    expect(viewer.getAttribute('aria-modal')).toBe('true');
+    if (mode !== 'single') expect(document.querySelector('.desktop-tool-sheet.browser-sheet.open')).toBeTruthy();
     expect(focusFooter).not.toHaveBeenCalled();
     const minimize=within(viewer).getByRole('button',{name:'最小化'});
     expect(document.activeElement).toBe(minimize);
@@ -1959,6 +2196,42 @@ describe('App management dimensions', () => {
     return view;
   }
 
+  it('tiles desktop splits, scopes keyboard and draft targets, and keeps maximization local', async () => {
+    localStorage.setItem('tw_keyboard_mode','desktop');
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getWindows.mockResolvedValue([staleWindow]);
+    api.getPanes.mockResolvedValue([{...stalePanes[0],width:29},{...stalePanes[1],left:30,width:50}]);
+    api.sendInput.mockResolvedValue({ok:true});
+    const view = await renderApp();
+    const cells = view.container.querySelectorAll<HTMLElement>('.desktop-cell');
+    expect(cells).toHaveLength(2);
+    const [a,b]=[cells[0]!,cells[1]!];
+    const first=requiredElement(a,'[data-testid="terminal-pane"]');
+    expect(a.dataset.active).toBe('true');
+    expect(terminal.byPane.get('%2')?.autoFocusInput).toBe(false);
+    expect(a.querySelector('.pane-lens')).toBeNull();
+    fireEvent.click(within(a).getByRole('button',{name:'编辑终端草稿'}));
+    expect(requiredElement(document,'.pane-draft').hidden).toBe(false);
+    expect(a.dataset.sendTarget).toBe('true');
+    fireEvent.pointerDown(b,{button:0});
+    act(() => terminal.byPane.get('%2')?.onInputFocusChange?.(true));
+    expect(b.dataset.active).toBe('true');
+    expect(a.dataset.sendTarget).toBe('true');
+    expect(requiredElement(a,'[data-testid="terminal-pane"]')).toBe(first);
+    act(() => terminal.byPane.get('%2')?.onInputData?.('%2','x'));
+    await flush();
+    expect(api.sendInput).toHaveBeenCalledWith('%2','78');
+    fireEvent.click(within(b).getByRole('button',{name:'最大化窗格'}));
+    expect(a.hidden).toBe(true);
+    fireEvent.click(within(b).getByRole('button',{name:'恢复窗格'}));
+    expect(a.hidden).toBe(false);
+    expect(api.resizePane).not.toHaveBeenCalled();
+    fireEvent.doubleClick(requiredElement(view.container,'.pane-divider'));
+    await flush();
+    expect(api.resizePane).toHaveBeenCalledWith('%1',40,undefined);
+  });
+
   it('reports a confirmed notification deletion', async () => {
     await renderManagedSession();
     await act(async () => { await roleEntry.notifInbox!.onDelete('notification-id'); });
@@ -2237,7 +2510,7 @@ describe('App management dimensions', () => {
     }));
     fireEvent.click(requiredElement(document, '.hamburger'));
     await flush();
-    fireEvent.click(requiredElement(document, '.drawer-bind'));
+    fireEvent.click(requiredElement(document, '.drawer-add-session'));
     await flush();
     const binder = within(screen.getByRole('dialog', { name: '添加终端' }));
     fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
@@ -2883,6 +3156,78 @@ describe('App management dimensions', () => {
     expect(terminal.focusInput).toHaveBeenCalledOnce();
   });
 
+  it('switches input and layout together without changing the selected terminal', async () => {
+    vi.stubGlobal('matchMedia', (query:string) => Object.assign(new EventTarget(), {
+      matches: query === '(min-width: 1024px)' || query === '(min-width: 735px)',
+    }));
+    const view = await renderManagedSession();
+    const app = requiredElement(view.container, '.app');
+    expect(app.dataset.sidebar).toBe('pinned');
+    const pane = terminalProps().pane;
+    fireEvent.click(within(requiredElement(app, '.topbar')).getByRole('button', {name:'文件'}));
+    await flush();
+    expect(document.querySelector('.desktop-tool-sheet.open')).toBeTruthy();
+    fireEvent.click(requiredElement(app,'.drawer-settings'));await flush();
+    fireEvent.click(screen.getByRole('button',{name:/设备模式/}));await flush();
+    const choose = async (name:string) => {
+      const options = within(screen.getByRole('group',{name:'设备模式'}));
+      fireEvent.click(options.getByRole('button',{name}));await flush();
+      expect(terminalProps().pane).toBe(pane);
+    };
+    await choose('手机');
+    expect(app.dataset.sidebar).toBeUndefined();
+    expect(app.dataset.device).toBe('mobile');
+    expect(terminalProps().desktop).toBe(false);
+    expect(app.querySelector('.hamburger')).toBeTruthy();
+    expect(document.querySelector('.desktop-tool-sheet')).toBeNull();
+    expect(document.querySelector('.file-sheet.open')).toBeNull();
+    await choose('平板');
+    expect(app.dataset.sidebar).toBe('closed');
+    expect(terminalProps().desktop).toBe(false);
+    expect(document.querySelector('.desktop-tool-sheet.open')).toBeTruthy();
+    expect(localStorage.getItem('tw_keyboard_mode')).toBe('tablet');
+    await choose('电脑');
+    expect(terminalProps().desktop).toBe(true);
+    expect(app.dataset.sidebar).toBe('pinned');
+    await choose('自动识别');
+    expect(app.dataset.device).toBe('desktop');
+    expect(localStorage.getItem('tw_keyboard_mode')).toBe('auto');
+  });
+
+  it('supports tablet draft shortcuts without forwarding bare keys to the terminal', async () => {
+    localStorage.setItem('tw_keyboard_mode','tablet');
+    const view = await renderManagedSession();
+    expect(view.container.querySelector('.app')?.getAttribute('data-device')).toBe('tablet');
+    fireEvent.keyDown(document.body, {key:'Enter',shiftKey:true});
+    expect(bottomDock.focusComposer).toHaveBeenCalledOnce();
+    const capture = document.createElement('input');
+    capture.className = 'cmd-capture';
+    view.container.append(capture);
+    fireEvent.keyDown(capture, {key:'Enter', shiftKey:true, isComposing:true});
+    expect(bottomDock.focusComposer).toHaveBeenCalledOnce();
+    fireEvent.keyDown(capture, {key:'Enter', shiftKey:true});
+    expect(bottomDock.focusComposer).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(document.body,{key:'a'});
+    expect(terminal.forwardPageKey).not.toHaveBeenCalled();
+  });
+
+  it('keeps sidebar activation and preview dismissal out of the live terminal', async () => {
+    vi.stubGlobal('matchMedia', (query:string) => Object.assign(new EventTarget(), {matches:query === '(min-width: 1024px)'}));
+    const view = await renderManagedSession();
+    terminal.forwardPageKey.mockReturnValue(true);
+    const toggle = requiredElement(view.container,'.desktop-sidebar-toggle');
+    for (const key of [' ', 'Enter', 'Tab']) fireEvent.keyDown(toggle,{key});
+    fireEvent.click(toggle);
+    fireEvent.click(requiredElement(view.container,'.session-name'));
+    expect(view.container.querySelector('.app[data-sidebar=peek]')).toBeTruthy();
+    fireEvent.keyDown(document.body,{key:'Escape'});
+    expect(view.container.querySelector('.app[data-sidebar=closed]')).toBeTruthy();
+    expect(terminal.forwardPageKey).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body,{key:'a'});
+    expect(terminal.forwardPageKey).toHaveBeenCalledOnce();
+    await flush();
+  });
+
   it('moves desktop keyboard ownership into the draft on Shift+Enter', async () => {
     await renderManagedSession();
 
@@ -3035,7 +3380,7 @@ describe('App window switching', () => {
     fireEvent.change(requiredElement(view.container,'.settings-card .bind-input'),{target:{value:'renamed'}});
     fireEvent.click(requiredElement(view.container,'.settings-card .bind-confirm'));await flush();
     fireEvent.click(requiredElement(view.container,'.settings-card .settings-close'));await flush();
-    await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush();
+    chooseProjectHome();await flush();
     await act(async()=>{roleEntry.drawer!.onRenameSession!(b)});await flush();
     await act(async()=>{rename.resolve({})});await flush();
     expect(location.hash.replace(/^#/, '')).toBe('');
@@ -3061,7 +3406,8 @@ describe('App window switching', () => {
     api.getSessions.mockResolvedValue([a]);api.getWindows.mockResolvedValue([w]);api.getPanes.mockResolvedValue([{id:'%1',active:true,width:80,agent:null}]);
     await renderApp();fireEvent.click(requiredElement(document,'.hamburger'));await flush();
     act(()=>{roleEntry.drawer!.onSelectSession({session:a,windows:[w],window:w})});
-    await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush(140);
+    chooseProjectHome();
+    fireEvent.click(requiredElement(document,'.hamburger'));await flush(140);
     expect(roleEntry.drawer!.open).toBe(true);
   });
   it.each(['#/project/P/agent/R','#/s/b/w/@2/p/%2'])('ignores internally traversed deep link %s',async(hash)=>{
@@ -3262,149 +3608,87 @@ describe('App window switching', () => {
   });
 });
 
-describe('App explicit perspective feedback', () => {
-  const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype,'animate');
-  const animate = vi.fn(() => ({cancel:vi.fn()}));
-  beforeEach(() => {
-    animate.mockReset().mockReturnValue({cancel:vi.fn()});
-    Object.defineProperty(Element.prototype,'animate',{configurable:true,value:animate});
-  });
-  afterEach(() => {
-    if(originalAnimate)Object.defineProperty(Element.prototype,'animate',originalAnimate);
-    else Reflect.deleteProperty(Element.prototype,'animate');
-  });
-  const modeButtons = (container:HTMLElement) => container.querySelectorAll<HTMLButtonElement>('.project-root-switch button');
-  const open = async () => {
-    const view=await renderApp();fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();return view;
-  };
+describe('App unified drawer navigation', () => {
+  const project = {id:'p',name:'Project',rootPath:'/work',description:'',version:1,createdAt:'now',updatedAt:'now',archivedAt:null,repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} satisfies Project;
+  const session = {id:'$7',name:'current'};
+  const win = {id:'@7',name:'main',active:true,panes:1};
+  const pane = {id:'%7',command:'sh',active:true,agent:null};
+  async function open() {
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    projectRoleApi.getProject.mockResolvedValue(project);
+    api.getSessions.mockResolvedValue([session]);
+    api.getWindows.mockResolvedValue([win]);
+    api.getPanes.mockResolvedValue([pane]);
+    vi.stubGlobal('fetch',vi.fn(async(url:string)=>{
+      if(url==='/api/projects?archived=false')return Response.json([project]);
+      throw new Error('Unexpected request: '+url);
+    }));
+    const view=await renderApp();
+    fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();
+    return view;
+  }
 
-  it('slides one persistent Drawer switch track and confirms real mode changes without fading content',async()=>{
-    const {container}=await open();const buttons=modeButtons(container);
-    const track=requiredElement(container,'.drawer .project-root-switch');
-    expect(track.getAttribute('data-view')).toBe('session');
-    expect(document.querySelector('.action-toast')).toBeNull();
-    fireEvent.click(buttons[0]!);await flush();
-    expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
-    expect(track.getAttribute('data-view')).toBe('project');expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
-    const toast=requiredElement(document,'.action-toast');
-    expect(toast.textContent).toBe('已切换到项目视角');expect(toast.getAttribute('role')).toBe('status');
-    expect(toast.getAttribute('aria-live')).toBe('polite');expect(animate).not.toHaveBeenCalled();
-    await flush(1300);fireEvent.click(buttons[0]!);await flush();
-    await flush(1300);expect(document.querySelector('.action-toast')).toBeNull();
-    fireEvent.click(buttons[1]!);await flush();
-    expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
-    expect(modeButtons(container)[0]).toBe(buttons[0]);expect(modeButtons(container)[1]).toBe(buttons[1]);
-    expect(track.getAttribute('data-view')).toBe('session');expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
-    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到终端视角');
-    expect(requiredElement(container,'#session-drawer').classList.contains('open')).toBe(true);expect(animate).not.toHaveBeenCalled();
-  });
-
-  it('keeps the mounted Terminal and Dock for an active-mode tap without feedback',async()=>{
-    localStorage.setItem('tw_bound',JSON.stringify(['current']));api.getSessions.mockResolvedValue([{id:'$7',name:'current'}]);
-    api.getWindows.mockResolvedValue([{id:'@7',name:'main',active:true,panes:1}]);
-    api.getPanes.mockResolvedValue([{id:'%7',command:'sh',active:true,agent:null}]);
-    const {container}=await open();const terminal=screen.getByTestId('terminal-pane'),dock=screen.getByTestId('dock-input');
-    fireEvent.click(modeButtons(container)[1]!);await flush();
-    expect(screen.getByTestId('terminal-pane')).toBe(terminal);expect(screen.getByTestId('dock-input')).toBe(dock);
-    expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
-  });
-
-  it('notifies before slow restoration and keeps the latest switch when older work finishes',async()=>{
-    const metadata=deferred();localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['slow']));
-    projectRoleApi.getProject.mockReturnValue(metadata.promise);
-    const {container}=await open();const buttons=modeButtons(container);
-    fireEvent.click(buttons[0]!);await flush();
-    expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
-    const toast=requiredElement(document,'.action-toast');expect(toast.textContent).toBe('已切换到项目视角');
-    fireEvent.click(buttons[1]!);await flush();
-    expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已切换到终端视角');
-    const count=animate.mock.calls.length;
-    await act(async()=>{metadata.resolve({id:'slow',name:'Slow'});});await flush();
-    expect(toast.textContent).toBe('已切换到终端视角');expect(animate).toHaveBeenCalledTimes(count);
-    await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
-  });
-
-  it('confirms the changed perspective independently from restoration failure',async()=>{
-    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['broken']));
-    projectRoleApi.getProject.mockRejectedValue(new Error('restore unavailable'));
-    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到项目视角');
-    expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
-    const recovery = screen.getByText('暂时无法打开项目，请重试。').parentElement!;
-    expect(recovery.textContent).not.toContain('restore unavailable');
-    await flush(2600);const count=animate.mock.calls.length;
-    fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();
-    expect(document.querySelector('.action-toast')).toBeNull();expect(animate).toHaveBeenCalledTimes(count);
-  });
-
-  it.each(['reduced','unsupported','unavailable'] as const)('keeps confirmation when motion is %s',async motion=>{
-    if(motion==='reduced')vi.stubGlobal('matchMedia',vi.fn(()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn(),addListener:vi.fn(),removeListener:vi.fn()})));
-    else if(motion==='unsupported')Reflect.deleteProperty(Element.prototype,'animate');
-    else animate.mockImplementationOnce(()=>{throw new DOMException('Unavailable','NotSupportedError');});
-    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到项目视角');expect(animate).not.toHaveBeenCalled();
-  });
-
-  it.each(['startup','hash'] as const)('does not notify on programmatic %s restoration',async source=>{
-    localStorage.setItem('hm_root_view','project');
-    const {container}=await renderApp();expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
-    if(source==='hash'){
-      history.pushState(null,'','#target');await act(async()=>{window.dispatchEvent(new HashChangeEvent('hashchange'));});await flush();
-      expect(roleEntry.drawer!.rootView).toBe('session');
-      expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
-    }
-  });
-
-  it.each((['hash','notification'] as const).flatMap(source => (['switch','binding'] as const).map(notice => ({source,notice}))))(
-    'keeps only valid $notice feedback when newer $source navigation leaves its perspective before timeout',async({source,notice})=>{
-    const worker=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:worker});
-    localStorage.setItem('tw_bound',JSON.stringify(['target']));
-    api.getSessions.mockResolvedValue([{id:'$7',name:'target'},{id:'$8',name:'available'}]);
-    api.getWindows.mockResolvedValue([{id:'@7',name:'main',active:true,panes:1}]);
-    api.getPanes.mockResolvedValue([{id:'%7',command:'sh',active:true,agent:null}]);
-    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(roleEntry.drawer!.rootView).toBe('project');
-    const toast=requiredElement(document,'.action-toast');expect(toast.textContent).toBe('已切换到项目视角');
-    if(notice==='binding'){
-      await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-      fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
-      expect(toast.textContent).toBe('已将终端「available」添加到本机');await flush(1300);
-    }
-    const count=animate.mock.calls.length;
-    await act(async()=>{
-      if(source==='hash'){
-        history.pushState(null,'','#target');window.dispatchEvent(new HashChangeEvent('hashchange'));
-      }else worker.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:'target'}}));
-    });await flush();
-    expect(roleEntry.drawer!.rootView).toBe('session');expect(animate).toHaveBeenCalledTimes(count);
-    if(notice==='switch')expect(document.querySelector('.action-toast')).toBeNull();
-    else {
-      expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已将终端「available」添加到本机');
-      await flush(1300);expect(document.querySelector('.action-toast')).toBeNull();
-    }
-  });
-
-  it('keeps the binding but replaces its success notice when opening fails', async () => {
-    api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
+  it('lists both groups and lets users inspect another project without losing the active terminal', async()=>{
     const {container}=await open();
-    await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-    fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
-    expect(getBoundSessions()).toContain('available');
-    expect(document.querySelector('.action-toast.is-success')).toBeNull();
-    expect(screen.getByText('终端已添加到本机，暂时无法打开，请重试。')).toBeTruthy();
+    const drawer=requiredElement(container,'#session-drawer');
+    expect(drawer.querySelector('.project-root-switch')).toBeNull();
+    const row=requiredElement(drawer,'[data-project-id="p"]');
+    expect(drawer.querySelector('[data-session-name="current"]')).toBeTruthy();
+    const terminal=screen.getByTestId('terminal-pane'),dock=screen.getByTestId('dock-input');
+    fireEvent.click(requiredElement(row,'.session-section-title'));await flush();
+    act(()=>roleEntry.drawer!.onCreateProjectTerminal!(project));await flush();
+    expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');
+    expect(screen.getByTestId('terminal-pane')).toBe(terminal);
+    expect(screen.getByTestId('dock-input')).toBe(dock);
+    expect(container.querySelector('.action-toast')).toBeNull();
   });
 
-  it('shares the existing binding confirmation channel without a second toast',async()=>{
-    api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
-    api.getWindows.mockResolvedValue([{id:'@8',name:'main',active:true,panes:1}]);
-    api.getPanes.mockResolvedValue([{id:'%8',command:'sh',active:true,agent:null}]);
-    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    const toast=requiredElement(document,'.action-toast');
-    fireEvent.click(modeButtons(container)[1]!);await flush();
-    await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-    fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
-    expect(document.querySelectorAll('.action-toast')).toHaveLength(1);expect(requiredElement(document,'.action-toast')).toBe(toast);
-    expect(toast.textContent).toBe('已将终端「available」添加到本机');await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
+  it('refreshes a background session after adding its second window while keeping the project selected',async()=>{
+    await open();
+    act(()=>roleEntry.drawer!.onSelectProject!(project));await flush();
+    const before=roleEntry.drawer!.windowOrderVersion;
+    api.fetchPaneCwd.mockResolvedValue({cwd:'/work'});
+    api.createWindow.mockResolvedValue({id:'@8'});
+    api.getSessionTopology.mockResolvedValue([{session, windows:[{...win,paneList:[pane]}]}]);
+    api.getWindows.mockResolvedValue([win,{...win,id:'@8',name:'extra'}]);
+    await act(async()=>{await roleEntry.drawer!.onNewWindow!(session.name);});
+    fireEvent.click(within(screen.getByRole('dialog',{name:'新建窗口'})).getByRole('button',{name:'新建'}));
+    await flush();
+    expect(api.createWindow).toHaveBeenCalledOnce();
+    expect(roleEntry.drawer!.windowOrderVersion).not.toBe(before);
+    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);
+  });
+
+  it('waits for a usable independent pane before leaving the project and ignores superseded reads', async()=>{
+    const {container}=await open();
+    act(()=>roleEntry.drawer!.onSelectProject!(project));await flush();
+    const home=requiredElement(container,'.project-content');
+    const pending=deferred();
+    api.getPanes.mockReturnValueOnce(pending.promise);
+    act(()=>{void roleEntry.drawer!.onSelectSession({session,window:win,windows:[win]});});
+    await flush();
+    expect(requiredElement(container,'.project-content')).toBe(home);
+    act(()=>roleEntry.drawer!.onSelectProject!(project));
+    await act(async()=>pending.resolve([pane]));await flush();
+    expect(requiredElement(container,'.project-content')).toBe(home);
+    await act(async()=>{await roleEntry.drawer!.onSelectSession({session,window:win,windows:[win]});});
+    expect(terminalProps().pane).toBe(pane.id);
+    expect(roleEntry.drawer!.rootView).toBe('session');
+    expect(container.querySelector('.action-toast')).toBeNull();
+  });
+
+  it('keeps the binding confirmation when opening an independent session from a project', async()=>{
+    const {container}=await open();
+    act(()=>roleEntry.drawer!.onSelectProject!(project));
+    const available = {id:'$8',name:'available'};
+    api.getSessions.mockResolvedValue([session,available]);
+    api.getSessionTopology.mockResolvedValue([{session:available,windows:[{...win,paneList:[pane]}]}]);
+    act(()=>roleEntry.drawer!.onBind());await flush();
+    fireEvent.click(screen.getByRole('button',{name:'available'}));await flush();
+    expect(document.querySelectorAll('.action-toast')).toHaveLength(1);
+    expect(requiredElement(document,'.action-toast').textContent).toBe('已将终端「available」添加到本机');
+    await flush(2600);expect(container.querySelector('.action-toast')).toBeNull();
   });
 });
 
@@ -3416,7 +3700,14 @@ describe('App perspective restore request stages',()=>{
     api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
     const view=await renderApp();fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();return view;
   }
-  const switchTo=async(container:HTMLElement,index:number)=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[index]!);await flush();};
+  const restoreProject=async()=>{
+    localStorage.setItem('hm_root_view','project');
+    return renderApp();
+  };
+  const restoreSession=()=>{
+    history.replaceState(null,'','#ordinary');
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  };
 
   it('does not follow a reused session id under another name after a name-only lookup',async()=>{
     const worker=new EventTarget();
@@ -3441,7 +3732,8 @@ describe('App perspective restore request stages',()=>{
   });
 
   it.each(['complete','recreated','incomplete'] as const)('restores ordinary %s topology without waiting for a separate directory read',async variant=>{
-    const {container}=await ordinary();await switchTo(container,0);
+    await ordinary();
+    chooseProjectHome();await flush();
     const directory=deferred();api.getSessions.mockReturnValue(directory.promise);
     const next=variant==='recreated'?{...session,id:'$802'}:session;
     const panes=deferred();
@@ -3450,7 +3742,7 @@ describe('App perspective restore request stages',()=>{
       ?[{session:next,windows:[]}]:[{session:next,windows:[variant==='incomplete'?{...win,panes:2}:win]}]);
     if(variant==='incomplete')api.getPanes.mockReturnValue(panes.promise);
     // This case counts only the perspective recovery owner. The open Drawer has its own catalog owner.
-    act(()=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[1]!);roleEntry.drawer!.onClose();});await flush();
+    act(restoreSession);await flush();
     expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], {fresh:true});
     if(variant==='incomplete'){
       expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -3462,25 +3754,26 @@ describe('App perspective restore request stages',()=>{
     await act(async()=>{directory.resolve([next]);});await flush();
   });
 
-  it('keeps recovery and the open Drawer as separate owners when incomplete topology becomes complete',async()=>{
-    const {container}=await ordinary();await switchTo(container,0);
+  it('does not refetch the unified drawer directory when session restoration repairs incomplete topology',async()=>{
+    await ordinary();
+    chooseProjectHome();await flush();
+    act(()=>roleEntry.drawer!.onOpen?.());await flush();
     const directory=deferred(),panes=deferred();api.getSessions.mockReturnValue(directory.promise);
     const complete={...win,panes:2,paneList:[pane,{...pane,id:'%802'}]};let repaired=false;
     api.getSessionTopology.mockClear();api.getSessionTopology.mockImplementation(async()=>[{session,windows:[repaired?complete:{...win,panes:2}]}]);api.getPanes.mockReturnValue(panes.promise);
-    await switchTo(container,1);expect(api.getSessionTopology).toHaveBeenCalledTimes(1);expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    act(restoreSession);await flush();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
     repaired=true;api.getWindows.mockResolvedValue([complete]);
     await act(async()=>panes.resolve(complete.paneList));await flush();
-    expect(api.getSessionTopology).toHaveBeenCalledTimes(2);expect(api.getSessionTopology.mock.calls.every(([ids])=>JSON.stringify(ids)==='["$801"]')).toBe(true);
+    expect(api.getSessionTopology).toHaveBeenCalledTimes(1);expect(api.getSessionTopology.mock.calls.every(([ids])=>JSON.stringify(ids)==='["$801"]')).toBe(true);
     expect(roleEntry.drawer!.open).toBe(true);expect(terminalProps().pane).toBe(pane.id);expect(screen.getByTestId('terminal-pane')).toBeTruthy();
-    await act(async()=>directory.resolve([session]));await flush();expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
+    await act(async()=>directory.resolve([session]));await flush();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
     // Recovery and Drawer have settled; the next five-second tick belongs to the active Session poll.
-    await flush(5000);expect(api.getSessionTopology).toHaveBeenCalledTimes(3);expect(api.getSessionTopology).toHaveBeenLastCalledWith([session.id], {fresh:false});
+    await flush(5000);expect(api.getSessionTopology).toHaveBeenCalledTimes(2);expect(api.getSessionTopology).toHaveBeenLastCalledWith([session.id], {fresh:false});
     expect(windowBarProps().currentWindowId).toBe(win.id);expect(terminalProps().pane).toBe(pane.id);expect(windowBarProps().windows[0]?.paneList).toEqual(complete.paneList);
   });
 
   it.each((['agent','terminal'] as const).flatMap(kind=>(['missing','failed'] as const).map(failure=>({kind,failure}))))(
     'handles $failure remembered project $kind without treating transient errors as deletion',async({kind,failure})=>{
-    const {container}=await ordinary();
     const project={id:'fallback-project',name:'Project'},role={id:'old-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
     const nextRole={...role,id:'next-role'},resource={id:'old-terminal',projectId:project.id,name:'Terminal',version:1};
     const nextResource={...resource,id:'next-terminal'};
@@ -3501,7 +3794,7 @@ describe('App perspective restore request stages',()=>{
     const exited={terminal:{...resource,id:'closed'},runtime:{status:'exited',operationId:'exited-op'}};
     projectTerminalApi.listProjectTerminals.mockImplementation(async(_projectId,read)=>read==='fresh'?[exited,snapshot]:[stale]);
     api.getSessionTopology.mockImplementation(async ids=>ids.includes(owned.id)?[{session:owned,windows:[ownedWin]}]:[{session,windows:[win]}]);
-    await switchTo(container,0);await flush();
+    const {container}=await restoreProject();await flush();
     if(failure==='missing'){
       if(kind==='terminal'){
         expect(projectTerminalApi.listProjectTerminals).toHaveBeenCalledWith(project.id,'fresh');
@@ -3519,12 +3812,12 @@ describe('App perspective restore request stages',()=>{
   });
 
   it.each([false,true])('preserves project-home selection and rejects an archived remembered project, archived=%s',async archived=>{
-    const {container}=await ordinary();const unrelated=deferred();
+    const unrelated=deferred();
     const project={id:'home-project',name:'Home',archivedAt:archived?'now':null};
     localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
     localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
     projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockReturnValue(unrelated.promise);projectTerminalApi.listProjectTerminals.mockReturnValue(unrelated.promise);
-    await switchTo(container,0);
+    const {container}=await restoreProject();
     expect(roleEntry.drawer!.currentProjectId).toBe(archived?null:project.id);
     expect(roleEntry.drawer!.currentProjectRoleId).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
     expect(projectRoleApi.getProjectAgentRuntime).not.toHaveBeenCalled();expect(projectTerminalApi.getProjectTerminal).not.toHaveBeenCalled();
@@ -3532,7 +3825,6 @@ describe('App perspective restore request stages',()=>{
   });
 
   it('drops a remembered project restore retry when that project is unbound',async()=>{
-    const {container}=await ordinary();
     const broken={id:'removed-restore',name:'Broken'},other={id:'other-restore',name:'Other'};
     localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([broken.id,other.id]));
     localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:broken.id,roleId:null}));
@@ -3540,7 +3832,7 @@ describe('App perspective restore request stages',()=>{
       if(id===broken.id)throw new ApiError('/api/private -> 502',502,'private restore');
       return other;
     });
-    await switchTo(container,0);
+    const {container}=await restoreProject();
     const recovery=screen.getByText('暂时无法连接服务，请重试。').parentElement!;
     const retry=within(recovery).getByRole('button',{name:'重试'});
     await act(async()=>{
@@ -3553,7 +3845,6 @@ describe('App perspective restore request stages',()=>{
   });
 
   it.each(['agent','terminal'] as const)('retries remembered project %s with new fresh authority after topology preparation fails',async kind=>{
-    const {container}=await ordinary();
     const project={id:'retry-project',name:'Project'},role={id:'retry-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
     const resource={id:'retry-terminal',projectId:project.id,name:'Terminal',version:1};
     const owned={id:'$804',name:'hm-owned-retry',projectOwned:true},ownedPane={...pane,id:'%804'},ownedWin={...win,id:'@804',paneList:[ownedPane]};
@@ -3567,7 +3858,7 @@ describe('App perspective restore request stages',()=>{
     projectRoleApi.getProjectAgentRuntime.mockResolvedValue(state);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
     projectRoleApi.listProjectAgents.mockResolvedValue([role]);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
     api.getSessionTopology.mockRejectedValue(new Error('fresh topology unavailable'));
-    await switchTo(container,0);
+    const {container}=await restoreProject();
     const recovery = screen.getByText('暂时无法打开项目，请重试。').parentElement!;
     expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -3605,7 +3896,6 @@ describe('App perspective restore request stages',()=>{
   });
 
   it.each(['agent','terminal'] as const)('restores remembered project %s without unrelated lists and still awaits fresh runtime and owned topology',async kind=>{
-    const {container}=await ordinary();
     const project={id:'fast-project',name:'Project'},role={id:'fast-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
     const resource={id:'fast-terminal',projectId:project.id,name:'Terminal',version:1};
     const owned={id:'$803',name:'hm-owned',projectOwned:true},ownedPane={...pane,id:'%803'},ownedWin={...win,id:'@803',paneList:[ownedPane]};
@@ -3619,7 +3909,7 @@ describe('App perspective restore request stages',()=>{
     projectRoleApi.getProjectAgentRuntime.mockReset().mockReturnValueOnce(runtime.promise).mockReturnValue(health.promise);
     projectTerminalApi.getProjectTerminal.mockReset().mockReturnValueOnce(runtime.promise).mockReturnValue(health.promise);
     api.getSessionTopology.mockClear().mockImplementation(ids=>ids.includes(owned.id)?topology.promise:Promise.resolve([{session,windows:[win]}]));
-    await switchTo(container,0);
+    const {container}=await restoreProject();
     const read=kind==='agent'?projectRoleApi.getProjectAgentRuntime:projectTerminalApi.getProjectTerminal;
     expect(read).toHaveBeenCalledTimes(1);expect(screen.queryByTestId('terminal-pane')).toBeNull();
     const state={status:'running',canStart:false,agentId:'codex',roleVersion:1,continuity:'existing',operationId:'fast-op',target};
@@ -3660,28 +3950,22 @@ describe('App workspace recovery', () => {
     return view;
   }
 
-  it('switches the drawer and main perspective and restores the terminal without adding history', async () => {
-    localStorage.setItem('tw_bound', JSON.stringify(['current']));
-    api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
-    api.getWindows.mockResolvedValue([{ id: '@7', name: 'main', active: true, panes: 1 }]);
-    api.getPanes.mockResolvedValue([{ id: '%7', active: true, width: 80, height: 24, command: 'bash', cwd: '/' }]);
-    const {container} = await renderApp();
-    const pane = terminalProps().pane;
-    fireEvent.click(requiredElement(container, '.hamburger')); await flush();
-    const historyLength = history.length; const state = history.state; const hash = location.hash;
-    const push = vi.spyOn(history, 'pushState'); const replace = vi.spyOn(history, 'replaceState');
-    const buttons = container.querySelectorAll('.project-root-switch button');
-    fireEvent.click(buttons[0]!); await flush();
-    expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+  it('opens a project and returns to the terminal directly without adding history', async () => {
+    const session = {id:'$7',name:'current'}, win = {id:'@7',name:'main',active:true,panes:1};
+    localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getWindows.mockResolvedValue([win]);
+    api.getPanes.mockResolvedValue([{id:'%7',active:true,width:80,height:24,command:'bash',cwd:'/'}]);
+    await renderApp();
+    const pane=terminalProps().pane;
+    const push=vi.spyOn(history,'pushState');
+    chooseProjectHome();await flush();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
-    expect(container.querySelector('.project-agent-empty')).toBeTruthy();
-    expect(container.querySelector('.project-root')).toBeNull();
-    expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
-    fireEvent.click(buttons[1]!); await flush();
-    expect(screen.getByTestId('terminal-pane')).toBeTruthy(); expect(terminalProps().pane).toBe(pane);
-    expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
-    expect(history.length).toBe(historyLength); expect(history.state).toEqual(state); expect(location.hash).toBe(hash);
-    expect(push).not.toHaveBeenCalled(); expect(replace).toHaveBeenCalled();
+    expect(roleEntry.drawer!.currentProjectId).toBe('p');
+    await act(async()=>{await roleEntry.drawer!.onSelectSession({session,windows:[win],window:win});});
+    expect(terminalProps().pane).toBe(pane);
+    expect(roleEntry.drawer!.currentProjectId).toBeNull();
+    expect(push).not.toHaveBeenCalled();
   });
 
   it.each(['session', 'project'])('opens the Drawer from the menu and title, leaving the spare topbar space inert (%s)', async (perspective) => {
@@ -4807,8 +5091,8 @@ describe('App project Agent shared entry',()=>{
   const navigate=()=>source==='notification'
     ?sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:next.id,roleId:roleB.id}}))
     :(history.pushState(null,'',`#/project/${next.id}/agent/${roleB.id}`),window.dispatchEvent(new HashChangeEvent('hashchange')));
-  await renderApp();expect(terminalProps().pane).toBe(paneA.id);
-  await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush();
+  localStorage.setItem('hm_root_view','project');
+  await renderApp();
   await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   await act(async()=>{navigate()});await flush();
   expect(document.querySelector('.action-toast')).toBeNull();
@@ -5291,11 +5575,11 @@ describe('project role Window prepare and atomic publication',()=>{
   await flush();
   expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
  });
- it('does not scan unmanaged sessions in the project drawer',async()=>{
+ it('includes unmanaged sessions when opening the unified drawer from a project',async()=>{
   const {view}=await setup('terminal','terminal');
   fireEvent.click(requiredElement(view.container,'.hamburger'));
-  await flush(30000);
-  expect(api.getOrphans).not.toHaveBeenCalled();
+  await flush();
+  expect(api.getOrphans).toHaveBeenCalledOnce();
  });
  it('leaves runtime polling to the project owner while pane reads fail',async()=>{
   await setup('terminal','terminal');
@@ -5596,7 +5880,7 @@ describe('project role Window prepare and atomic publication',()=>{
  });
  it.each(['session','other-role','removed'] as const)('rejects late B preparation after a newer %s intent',async(boundary)=>{
   const f=await setup('terminal','terminal');act(()=>f.select('tab'));await flush();
-  if(boundary==='session')await act(async()=>{roleEntry.drawer!.onSwitchSession!()});
+  if(boundary==='session')await chooseIndependentSession();
   else if(boundary==='removed'){
    const {removeProjectAgentRecord}=await import('./projectTask/useProjectAgents.js');
    act(()=>removeProjectAgentRecord(f.project.id,f.roleB.id));
@@ -5803,7 +6087,7 @@ describe('project ordinary terminal composition',()=>{
  function expectUnboundProjectEmpty(){
   expect(windowBar.props).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
-  expect(screen.getByText('本机暂无可打开的项目。请在侧栏中添加项目。')).toBeTruthy();
+  expect(screen.getByText('在左侧栏选择项目或会话，也可以直接添加')).toBeTruthy();
  }
  async function terminalFixture(options: {live?: boolean; savedChat?: boolean; conversation?: boolean; sessionControl?: boolean;
    actionControls?: boolean; description?: string} = {}){
@@ -6465,7 +6749,7 @@ describe('project ordinary terminal composition',()=>{
   await act(async()=>{pending.resolve({...f.snapshot,terminal:next})});await flush();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
  });
  it('creates from the existing plus menu using the project directory and shell defaults',async()=>{
-  const f=await terminalFixture();act(()=>windowBarProps().onNewWindow());fireEvent.click(screen.getByRole('button',{name:'添加终端'}));
+  const f=await terminalFixture();act(()=>windowBarProps().onNewWindow());fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));
   expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');
   const next={...f.snapshot,terminal:{...f.terminalResource,id:'created-terminal',name:'Terminal'}};projectTerminalApi.createProjectTerminal.mockResolvedValue(next);projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
   fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();
@@ -6523,7 +6807,7 @@ describe('project ordinary terminal composition',()=>{
   const f=await terminalFixture(),other={...f.project,id:'other-project',name:'Other project'};
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id,other.id]));
   act(()=>{roleEntry.drawer!.onAddProjectItem!(other)});
-  fireEvent.click(screen.getByRole('button',{name:'添加终端'}));
+  fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));
   const created={...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:other.id}};
   projectTerminalApi.createProjectTerminal.mockResolvedValue(created);
   projectTerminalApi.getProjectTerminal.mockResolvedValue(created);
@@ -6533,7 +6817,7 @@ describe('project ordinary terminal composition',()=>{
  });
  it.each(['unbound','late'])('does not let $0 project terminal creation steal the visible selection',async(mode)=>{
   const f=await terminalFixture(),other={...f.project,id:'other-project',name:'Other project'};const created=deferred();
-  act(()=>{roleEntry.drawer!.onAddProjectItem!(mode==='unbound'?other:f.project)});fireEvent.click(screen.getByRole('button',{name:'添加终端'}));projectTerminalApi.createProjectTerminal.mockReturnValue(created.promise);
+  act(()=>{roleEntry.drawer!.onAddProjectItem!(mode==='unbound'?other:f.project)});fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));projectTerminalApi.createProjectTerminal.mockReturnValue(created.promise);
   fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();
   if(mode==='late'){act(()=>{windowBarProps().onSelectWindow({id:f.terminalResource.id,name:'debug',panes:0})});await flush();}
   await act(async()=>{created.resolve({...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:mode==='unbound'?other.id:f.project.id,name:'created'}})});await flush();
@@ -6725,7 +7009,7 @@ describe('project ordinary terminal composition',()=>{
  it.each([false, true])('keeps late create in the list without opening after unbind/rebind=%s', async rebind => {
   const f = await terminalFixture(), pending = deferred();
   act(() => windowBarProps().onNewWindow());
-  fireEvent.click(screen.getByRole('button', {name: '添加终端'}));
+  fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button', {name: '添加终端'}));
   projectTerminalApi.createProjectTerminal.mockReturnValue(pending.promise);
   fireEvent.click(screen.getByRole('button', {name: '新建'}));
   await flush();
@@ -7139,7 +7423,6 @@ describe('project drawer Inbox status composition',()=>{
   vi.stubGlobal('fetch',vi.fn(async(url:string)=>{if(url==='/api/projects?archived=false')return {ok:true,status:200,json:async()=>projects};throw new Error('Unexpected request: '+url);}));
   await renderApp();await flush();expect(api.getStates).toHaveBeenCalledWith([session.name],ids);
   if(!roleEntry.drawer!.open){fireEvent.click(requiredElement(document,'.hamburger'));await flush();}
-  if(initialView==='session'){fireEvent.click(within(requiredElement(document,'.project-root-switch')).getByRole('button',{name:'项目'}));await flush();}
   const first=requiredElement(document,'[data-project-id="inbox-project-a"]'),second=requiredElement(document,'[data-project-id="inbox-project-b"]');
   expect(first.querySelector('.session-section-icon .session-inbox-dot.error')).toBeTruthy();expect(second.querySelector('.session-section-icon .session-inbox-dot.needs')).toBeTruthy();
   expect(first.querySelector('[data-project-agent-id="same-role"] .session-window-inbox-dot.error')).toBeTruthy();expect(first.querySelector('[data-project-terminal-id="same-terminal"] .session-window-inbox-dot.done')).toBeTruthy();
@@ -7201,7 +7484,7 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   expect(terminalProps()).toMatchObject({ pane: tmuxPane.id, stream: true, writeEnabled: true });
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
-  fireEvent.click(requiredElement(document, '.drawer-bind'));
+  fireEvent.click(requiredElement(document, '.drawer-add-session'));
   await flush();
   fireEvent.click(screen.getByRole('button', { name: 'shared Rex' }));
   await flush();
@@ -7218,10 +7501,10 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
   const drawer = within(requiredElement(document, '#session-drawer'));
-  const rexHeading = drawer.getByRole('button', { name: 'shared Rex' });
+  const rexHeading = drawer.getByRole('button', { name: 'shared · Rex' });
   expect(within(rexHeading).getByText('Rex').previousElementSibling?.textContent).toBe('shared');
   expect(within(drawer.getByRole('button', { name: 'shared' })).queryByText('Rex')).toBeNull();
-  fireEvent.click(drawer.getByText(tmuxWindow.name));
+  fireEvent.click(drawer.getByRole('button',{name:'tmux window'}));
   await flush();
   expect(terminalProps()).toMatchObject({ pane: tmuxPane.id, stream: true, writeEnabled: true });
   expect(location.hash).toBe('#shared');
@@ -7269,7 +7552,7 @@ it.each([true, false])('creates a Rex session in the original binding sheet and 
   expect(terminalProps()).toMatchObject({ pane: tmuxPane.id });
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
-  fireEvent.click(requiredElement(document, '.drawer-bind'));
+  fireEvent.click(requiredElement(document, '.drawer-add-session'));
   await flush();
   const binder = within(screen.getByRole('dialog', { name: '添加终端' }));
   fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
@@ -7300,7 +7583,7 @@ it('refreshes Rex availability when reopening the existing binding sheet', async
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
   const openNewSessionForm = async () => {
-    fireEvent.click(requiredElement(document, '.drawer-bind'));
+    fireEvent.click(requiredElement(document, '.drawer-add-session'));
     await flush();
     const binder = within(screen.getByRole('dialog', { name: '添加终端' }));
     fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
@@ -7448,6 +7731,26 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
   expect(decodeURIComponent(location.hash)).toContain(session.name);
   expect(JSON.parse(localStorage.getItem('tw_recent')!)).toEqual({ [session.name]: ['pwd'], shared: ['ls'] });
   expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'renamed · Rex' })).toBeTruthy();
+});
+
+it('updates the open mobile drawer when the selected Rex session gains a second window', async () => {
+  const { session, mixed, only } = rexManagementWorkspace();
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed] }]);
+  api.getWindows.mockResolvedValue([mixed]);
+  await renderApp();
+  fireEvent.click(requiredElement(document, '.hamburger'));
+  await flush();
+  const section = requiredElement(document, `#session-drawer section[data-session-name="${session.name}"]`);
+  const header = requiredElement(section, '.session-section-header');
+  expect(header.textContent).toContain('shared');
+  expect(section.querySelector('.session-window-label')?.textContent).toBe('Mixed');
+  expect(section.querySelector('.session-window-pane-trigger')).toBeTruthy();
+
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed, only] }]);
+  await flush(5_100);
+  expect(windowBarProps().windows).toHaveLength(2);
+  expect(section.querySelectorAll('.session-window-row')).toHaveLength(2);
+  expect(section.querySelector('.session-section-header')).toBe(header);
 });
 
 it('shows Rex automatic names in the drawer and management sheet without pre-filling the rename form', async () => {

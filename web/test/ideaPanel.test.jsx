@@ -128,6 +128,11 @@ describe('IdeaPanel', () => {
     typeInto($('.idea-input'), 'gone');
     click($('.idea-act'));
     click($('.idea-del'));
+    expect($$('.idea-row')).toHaveLength(1);
+    click($('.settings-confirm-actions button'));
+    expect(getIdeas('s', 'w')).toHaveLength(1);
+    click($('.idea-del'));
+    click($('.settings-confirm-actions .danger'));
     expect($$('.idea-row')).toHaveLength(0);
     expect(getIdeas('s', 'w')).toEqual([]);
   });

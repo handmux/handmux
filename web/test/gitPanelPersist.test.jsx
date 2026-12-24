@@ -44,6 +44,22 @@ const qa = (sel) => [...document.querySelectorAll(sel)].map((b) => b.textContent
 const click = (el) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
 describe('GitPanel persistence across close→reopen', () => {
+  it('restores the chosen project repository between visits independently of the session', async () => {
+    const projectDirectory = {owner:'project', path:'/home/u/project'};
+    const props = {open:true,pane:null,windowId:'project-view',projectDirectory};
+    const found = {repos:[{name:'one',path:'/home/u/one'},{name:'two',path:'/home/u/two'}]};
+    gitWorktree.mockResolvedValueOnce(null);
+    gitRepos.mockResolvedValueOnce(found);
+    await render(props);
+    click(document.querySelectorAll('.git-tab-label')[1]);
+    await settle();
+    await render({open:false});
+    gitWorktree.mockResolvedValueOnce(null);
+    gitRepos.mockResolvedValueOnce(found);
+    await render(props);
+    expect(q('.git-tab.active').textContent).toContain('two');
+  });
+
   it('only replaces a legacy nested binding after confirmation and keeps its position on reopen', async () => {
     addGitRepos('@1', ['/repo/nested', '/other']);
     gitWorktree.mockResolvedValueOnce({path:'/repo'});

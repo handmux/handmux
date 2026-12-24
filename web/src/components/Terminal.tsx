@@ -1007,6 +1007,9 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     // what made multi-line typing flash: fit() calls term.resize(), which reflows and repaints the whole
     // grid. So shrinks are skipped; only a genuine top-gap triggers a fit. fit() resizes xterm's internal
     // grid, not the container box, so it can't drive the observer into a loop.
+    // Pinning a sidebar changes the viewport width without a window resize. Refresh
+    // horizontal overflow without changing the remote terminal's grid dimensions.
+    let lastFitW = elRef.current?.clientWidth || 0;
     let lastFitH = elRef.current?.clientHeight || 0;
     const ro = typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver(() => {
@@ -1014,7 +1017,10 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           if (!h) return;
           const grew = h > lastFitH;
           lastFitH = h;
-          if (grew) onResize();
+          const w = elRef.current?.clientWidth || 0;
+          const widthChanged = w > 0 && w !== lastFitW;
+          lastFitW = w;
+          if (grew || widthChanged) onResize();
         })
       : null;
     if (ro && elRef.current) ro.observe(elRef.current);

@@ -1,0 +1,172 @@
+:root { --toolbar-target: 44px; }
+/* Reserve real system controls only when the installed PWA exposes them. */
+.desktop-layout {
+  --sidebar-width: clamp(268px, 21vw, 310px);
+  --caption-left: 0px;
+  --caption-right: 0px;
+  --caption-height: 46px;
+  --navigation-start: calc(var(--caption-left) + 12px);
+  --navigation-width: var(--toolbar-target);
+}
+/* Extra room for fingers on tablets, including the draggable divider. */
+.app[data-split][data-device="tablet"] .topbar-icon { min-width: var(--toolbar-target); min-height: min(var(--toolbar-target), var(--caption-row, var(--toolbar-target))); }
+.app[data-device="tablet"] .desktop-tool-divider [role=separator] { inset-inline: -10px; }
+.desktop-layout[data-sidebar="pinned"] { padding-left: var(--sidebar-width); }
+.desktop-layout > .topbar {
+  flex: none;
+  height: var(--caption-height);
+  padding: 0 calc(10px + var(--caption-right)) 0 calc(var(--navigation-start) + var(--navigation-width) + 6px);
+  border-bottom: 1px solid #ffffff10;
+  background: #242529;
+  gap: 2px;
+}
+.desktop-layout[data-sidebar="pinned"] > .topbar { padding-left: 12px; }
+.desktop-layout .topbar-title { flex: 0 1 auto; max-width: clamp(110px, 17vw, 240px); }
+.desktop-layout .session-name { font-size: 14px; padding-inline: 5px; border-radius: 8px; }
+#desktop-window-slot { flex: 1 1 0; min-width: 0; }
+.desktop-layout .topbar-icon { flex: none; width: var(--toolbar-target); height: var(--toolbar-target); border-radius: 10px; }
+.desktop-navigation {
+  position: fixed;
+  z-index: calc(var(--z-overlay-drawer) + 1);
+  top: var(--caption-y, 0px);
+  left: var(--navigation-start);
+  width: var(--navigation-width);
+  height: var(--caption-row, var(--caption-height));
+  display: flex; align-items: center; justify-content: space-between;
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+.desktop-sidebar-toggle {
+  display: grid; place-items: center;
+  width: var(--toolbar-target); height: var(--toolbar-target);
+  color: #c6cad2; border: none; border-radius: 10px; background: transparent;
+}
+.desktop-sidebar-toggle[aria-pressed="true"] {
+  color: #81b9ff;
+}
+.desktop-layout .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover { background: #ffffff10; }
+.desktop-layout #session-drawer {
+  width: var(--sidebar-width);
+  padding-top: 0;
+}
+.desktop-layout #session-drawer[data-desktop-mode="pinned"] {
+  box-shadow: none;
+  transition: none;
+}
+/* The toggle stays at the leading edge when the drawer slides underneath it. */
+.desktop-layout .drawer-fixed-header {
+  padding-inline: calc(var(--navigation-start) + var(--navigation-width) + 6px) 6px;
+}
+.desktop-layout .drawer-brand { min-height: var(--caption-height); gap: 5px; padding: 0; }
+.desktop-layout .drawer-brand img { width: 24px; height: 24px; border-radius: 7px; }
+.desktop-layout .drawer-brand-wordmark { font-size: 17px; }
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --caption-y: env(titlebar-area-y, 0px);
+    --caption-row: env(titlebar-area-height, 46px);
+    --system-height: calc(var(--caption-y) + var(--caption-row));
+    /* Match the theme-color used by Chrome for the native window buttons. */
+    --caption-color: #1a1b1e;
+  }
+  .desktop-layout {
+    --caption-left: env(titlebar-area-x, 0px);
+    --caption-right: max(0px, 100vw - env(titlebar-area-width, 100vw) - var(--caption-left));
+    --caption-height: var(--system-height);
+    --caption-control: min(var(--toolbar-target), var(--caption-row));
+  }
+  .desktop-layout > .topbar {
+    padding-top: var(--caption-y);
+    border-bottom: none;
+    background: var(--caption-color);
+  }
+  .desktop-layout .topbar-icon, .desktop-sidebar-toggle { height: var(--caption-control); }
+  .desktop-layout .topbar-icon { width: 40px; border-radius: 8px; }
+  .desktop-layout .topbar-icon svg, .desktop-sidebar-toggle svg { width: 18px; height: 18px; }
+  .desktop-layout .session-name { min-height: min(34px, var(--caption-row)); }
+  #desktop-window-slot .windowbar { --win-row-h: var(--caption-control); }
+  #desktop-window-slot .window-picker-trigger { min-height: var(--caption-control); }
+  .desktop-layout > .topbar {
+    -webkit-app-region: drag; app-region: drag; user-select: none;
+  }
+  /* The OS row already contains the leading toggle. Keep the full brand and settings together below it. */
+  .desktop-layout #session-drawer { padding-top: var(--caption-height); }
+  .desktop-layout .drawer-fixed-header { padding-inline-start: 12px; }
+  .desktop-layout .drawer-brand { min-height: var(--toolbar-target); }
+  .desktop-layout #session-drawer::before {
+    content: ""; position: absolute; inset: 0 0 auto; height: var(--caption-height);
+    /* The drawer paints after the toolbar. Never register a drag region over the toggle. */
+    background: var(--caption-color);
+    pointer-events: none;
+  }
+  .desktop-layout .topbar :is(button, a, input, [role="button"], [role="menu"], .dd-menu) {
+    -webkit-app-region: no-drag; app-region: no-drag;
+  }
+  /* Full-page tools and narrow app windows keep their own controls below the OS buttons. */
+  .app:not(.desktop-layout)::before {
+    content: ""; position: fixed; inset: 0 0 auto; height: var(--system-height);
+    -webkit-app-region: drag; app-region: drag;
+  }
+  .md-img-viewer-close { top: max(12px, var(--system-height)); }
+  .app:not(.desktop-layout), .app:not(.desktop-layout) .drawer, .settings-page, .project-page, .file-sheet.open {
+    padding-top: var(--system-height);
+  }
+}
+
+.desktop-layout .topbar .inbox-btn { margin-right: 10px; }
+.desktop-layout .topbar .inbox-btn::after {
+  content: ""; position: absolute; right: -6px; height: 18px; border-right: 1px solid #ffffff26;
+}
+.desktop-layout .topbar :is(.inbox-backdrop, .inbox-panel) {
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+body:has(.desktop-layout) :is(.inbox-panel, .settings-card.usage-card) {
+  top: calc(var(--system-height, 46px) + 6px); right: 12px; left: auto; transform: none;
+  width: 384px; max-width: 384px; max-height: calc(100dvh - var(--system-height, 46px) - 24px);
+  border: 1px solid #ffffff16; border-radius: 16px;
+}
+
+/* Keep one layout box for the workspace even while the tool covers it. */
+.app[data-tool] { padding-right: var(--tool-width); }
+.app[data-tool] > .topbar { margin-right: calc(-1 * var(--tool-width)); }
+.app[data-tool-expanded] > :is(.pane-surface-page, .chat-view, .windowbar) {
+  visibility: hidden;
+}
+.app > .topbar .topbar-icon[aria-pressed=true] {
+  color: #81b9ff;
+  background: #398cff1f;
+  box-shadow: inset 0 -2px #81b9ff;
+}
+.file-sheet.desktop-tool-sheet {
+  inset: var(--tool-top, 46px) 0 0 auto;
+  width: var(--tool-visible, 440px);
+  transform: none;
+  transition: none;
+  z-index: calc(var(--z-overlay-page-notice) - 2);
+  border-left: 1px solid #ffffff24;
+}
+.file-sheet.desktop-tool-sheet.open:not(.browser-consent) { padding-top: 0; }
+.file-sheet.desktop-tool-sheet:not(.open),
+.file-sheet.desktop-tool-sheet:not(.open) .browser-pane.active { visibility: hidden; pointer-events: none; }
+.desktop-tool-divider {
+  position: fixed;
+  inset: var(--tool-top) var(--tool-visible) 0 auto;
+  width: 0;
+  z-index: calc(var(--z-overlay-page-notice) - 1);
+}
+.desktop-tool-divider [role=separator] {
+  position: absolute; inset: 0 -5px; cursor: col-resize; touch-action: none;
+}
+.desktop-tool-divider [role=separator]:is(:hover, :focus-visible, :active) {
+  background: linear-gradient(90deg, transparent 40%, #81b9ff 40% 60%, transparent 60%);
+}
+.desktop-tool-divider button {
+  position: absolute; top: 50%; transform: translate(-50%, -50%);
+  width: var(--toolbar-target); height: 48px; background: transparent; border: 0;
+  display: grid; place-items: center; color: #dfe5ed;
+}
+.desktop-tool-divider button::before {
+  content: ''; position: absolute; inset: 5px 12px; border-radius: 12px;
+  background: #30323a; border: 1px solid #ffffff30; box-shadow: 0 2px 6px #0004;
+}
+.desktop-tool-divider button svg { position: relative; }
+.desktop-tool-divider button:hover { color: #81b9ff; }
+.desktop-tool-divider button[aria-expanded=true] { transform: translate(-10px, -50%); }

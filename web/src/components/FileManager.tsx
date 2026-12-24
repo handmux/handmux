@@ -1,8 +1,11 @@
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
+import { useOpeningPane, useToolWide } from '../layout/toolWorkspace.js';
 import { fetchDir, fetchPaneCwd } from '../api.js';
 import { getBrowseDir, setBrowseDir } from '../storage.js';
 import HomeView from './HomeView.jsx';
-import FileBrowser from './FileBrowser.jsx';
+import FileBrowser, { type DirectoryListing } from './FileBrowser.jsx';
+import { FileTree } from './FileTree.js';
+import { toolLabel } from './desktopToolLabels.js';
 import DocView from './DocView.jsx';
 import DocTextEditor from './DocTextEditor.js';
 import { draftIsDirty, draftIsValid, updatedDocSource, useDocTextEditing } from '../hooks/useDocTextEditing.js';
@@ -11,7 +14,8 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import ErrorBoundary from './ErrorBoundary.js';
 import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilIcon, RedoIcon, SmartphoneIcon, UndoIcon, XIcon } from './icons.jsx';
 import { t as tr } from '../i18n';
-import { useHistoryLayer } from '../hooks/useBackButton.js';
+import './desktopToolContents.css';
+import { useBackButton, useHistoryLayer } from '../hooks/useBackButton.js';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
@@ -31,6 +35,8 @@ type FileHistoryEntry =
 
 export interface FileManagerProps {
   open: boolean;
+  docked?: boolean;
+  desktop?: boolean;
   focusModal?: boolean;
   projectDirectory?: ProjectToolDirectory | null;
   onRetryProjectDirectory?: (() => void) | null;
@@ -72,10 +78,12 @@ function cwdOf(value: unknown): string | null {
 // drops straight into the session's directory.
 export default function FileManager({
   open,
+  docked = false,
+  desktop = false,
   focusModal = false,
   projectDirectory = null,
   onRetryProjectDirectory,
-  pane,
+  pane: focusedPane,
   windowId,
   tabs,
   active,
@@ -89,6 +97,9 @@ export default function FileManager({
   pendingShare,
   onPendingConsumed,
 }: FileManagerProps) {
+  const pane = useOpeningPane(open, windowId, focusedPane);
+  const browseKey = projectDirectory?.path ? JSON.stringify(['files', projectDirectory.owner, projectDirectory.path]) : windowId;
+  const initialDirectory = () => projectDirectory?.path ? getBrowseDir(browseKey) || projectDirectory.path : null;
   const cur = tabs.find((tab) => tab.key === active) ?? tabs[0] ?? HOME_TAB;
   const editing = useDocTextEditing((key, document) => onSavedDoc?.(key, document));
   const editState = cur.readOnlyPaths ? undefined : editing.states[cur.key];
@@ -96,7 +107,8 @@ export default function FileManager({
   const pendingEdit = !!editState?.pending;
   const dialogRef = useRef<HTMLDivElement>(null);
   const minimizeRef = useRef<HTMLButtonElement>(null);
-  const modal = open && focusModal;
+  const ownsHistory = open && !docked;
+  const modal = ownsHistory && focusModal;
   useModalFocusTrap({active: modal, dialogRef, initialFocusRef: minimizeRef, preventFocusScroll: true});
   const fileBody = useRef<HTMLDivElement>(null);
   const htmlEditor = useRef<HtmlEditorHandle>(null);
@@ -104,24 +116,47 @@ export default function FileManager({
   const keyboardInset = useKeyboardInset();
   const [confirmEdit, setConfirmEdit] = useState<{ key: string; action: 'discard' | 'close' | 'reload'; path?: string } | null>(null);
   const draftCopy = useFileCopy(open ? cur.key : null, draft);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirming = open && docked && !!confirmEdit;
+  useBackButton(confirming, () => setConfirmEdit(null));
+  useModalFocusTrap({active: confirming, dialogRef: confirmRef, initialFocusRef: cancelRef});
+  useEffect(() => { if (!open) setConfirmEdit(null); }, [open]);
   const [htmlMode, setHtmlMode] = useState<'mobile' | 'desktop'>(() => window.innerWidth <= 600 ? 'mobile' : 'desktop');
+  const [preview, setPreview] = useState<string | null>(null);
+  const previewKey = tabs.some(tab => tab.key === preview) ? preview : null;
+  const openTreeFile = (path: string, pin: boolean) => {
+    if (tabs.some(tab => tab.key === path)) {
+      if (pin && previewKey === path) setPreview(null);
+      if (active !== path) onActivate(path);
+      return;
+    }
+    if (!pin && previewKey && !editing.states[previewKey]) onCloseTab(previewKey);
+    if (!pin) setPreview(path);
+    void onOpenDoc(path);
+  };
   const closeFile = (key: string) => {
     const state = editing.states[key];
     if (state?.pending) return;
     if (draftIsDirty(state?.draft) || state?.draft?.model.kind === 'html') setConfirmEdit({ key, action: 'close' });
     else {
       editing.discard(key);
+      if (previewKey === key) setPreview(null);
       onCloseTab(key);
     }
   };
-  const [homeMode, setHomeMode] = useState<HomeMode>('recent');
-  const [browsePath, setBrowsePath] = useState<string | null>(null); // browser dir to show (null → $HOME)
+  const [homeMode, setHomeMode] = useState<HomeMode>(projectDirectory ? 'browse' : 'recent');
+  const [browsePath, setBrowsePath] = useState<string | null>(initialDirectory); // browser dir to show (null → $HOME)
   // A toolbar opening starts a new directory visit, including a second tap on the
   // same member after it has changed cwd. Keep document tabs and edit drafts mounted.
+  const [listing, setListing] = useState<DirectoryListing>();
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [directoryEntry, setDirectoryEntry] = useState(projectDirectory);
   if (directoryEntry !== projectDirectory) {
     setDirectoryEntry(projectDirectory);
-    setBrowsePath(projectDirectory?.path ?? null);
+    setListing(undefined);
+    setExpanded(new Set());
+    setBrowsePath(initialDirectory());
     if (projectDirectory) setHomeMode('browse');
   }
   // Bumped on every (re)open so the directory listing / recents re-fetch even when nothing changed. The
@@ -129,6 +164,15 @@ export default function FileManager({
   // explicit signal a reopen to the SAME dir would keep showing the stale listing captured on first open.
   const [refreshKey, setRefreshKey] = useState(0);
   const isHome = cur.type === 'home';
+  const wide = useToolWide(fileBody, desktop && docked && open, 700);
+  const root = browsePath ?? listing?.path;
+  const showTree = desktop && docked && open && wide && !focusModal && (!projectDirectory || !!projectDirectory.path);
+  const onListing = useCallback((dir: DirectoryListing) => setListing({...dir}), []);
+  const toggleDirectory = (path: string) => setExpanded(prev => {
+    const next = new Set(prev);
+    if (next.has(path)) next.delete(path); else next.add(path);
+    return next;
+  });
   const seededForRef = useRef<string | null | undefined>(null); // windowId seeded for this open; null when closed
 
   // ── Layered Back ──────────────────────────────────────────────────────────────────────────────
@@ -146,14 +190,14 @@ export default function FileManager({
   const jumpOwner = useRef({open, pane, projectDirectory});
   jumpOwner.current = {open, pane, projectDirectory};
   const activeRef = useRef(active); activeRef.current = active;
-  const windowIdRef = useRef(windowId); windowIdRef.current = windowId;
+  const browseKeyRef = useRef(browseKey); browseKeyRef.current = browseKey;
   const onMinimizeRef = useRef(onMinimize); onMinimizeRef.current = onMinimize;
   const onActivateRef = useRef(onActivate); onActivateRef.current = onActivate;
   const prevActiveRef = useRef(active); // last active tab — to spot a home→doc transition (a preview opening)
   const depthRef = useRef(0);           // # of our live history entries (base + recorded actions)
   const histRef = useRef<FileHistoryEntry[]>([]); // nav dir move | doc preview opened
   const pushHist = (): void => { historyLayer.push(() => window.history.pushState({ fileOverlay: true }, '')); depthRef.current += 1; };
-  const historyLayer = useHistoryLayer(open, () => {
+  const historyLayer = useHistoryLayer(ownsHistory, () => {
     depthRef.current = Math.max(0, depthRef.current - 1);
     const entry = histRef.current.pop();
     if (entry?.type === 'doc') {
@@ -164,7 +208,7 @@ export default function FileManager({
     if (entry?.type === 'nav') {
       if (entry.directory !== jumpOwner.current.projectDirectory) return;
       setBrowsePath(entry.prev);
-      if (entry.prev) setBrowseDir(windowIdRef.current, entry.prev);
+      if (entry.prev) setBrowseDir(browseKeyRef.current, entry.prev);
       return;
     }
     onMinimizeRef.current?.();
@@ -183,32 +227,32 @@ export default function FileManager({
     }
   }, [historyLayer]);
   useEffect(() => {
-    if (open && projectDirectory) retireDirectoryHistory(projectDirectory);
-  }, [open, projectDirectory, retireDirectoryHistory]);
+    if (ownsHistory && projectDirectory) retireDirectoryHistory(projectDirectory);
+  }, [ownsHistory, projectDirectory, retireDirectoryHistory]);
 
   // Persist every directory the browser lands on, keyed by window → next open returns here. A real
   // move (new path) also records where we came from and mirrors one history entry so Back retraces.
   const onNavigate = (absPath: string): void => {
     if (projectDirectory && projectDirectory !== jumpOwner.current.projectDirectory) return;
-    if (open && absPath !== browsePathRef.current) {
+    if (ownsHistory && absPath !== browsePathRef.current) {
       histRef.current.push({ type: 'nav', prev: browsePathRef.current, directory: projectDirectory });
       pushHist();
     }
     setBrowsePath(absPath);
-    setBrowseDir(windowId, absPath);
+    setBrowseDir(browseKey, absPath);
   };
 
   // A file opening into a preview FROM INSIDE the sheet (home→doc while already open) is one more
   // back-level. A doc that opens TOGETHER with the sheet (open flips in the same commit) is a direct
   // open — the base entry already covers it, so Back hides the sheet in one step. Returning to home
   // (our own Back, or a tab tap) never pushes; the initial mount (prev === active) doesn't either.
-  const prevOpenRef = useRef(open);
+  const prevOpenRef = useRef(ownsHistory);
   useEffect(() => {
     const prev = prevActiveRef.current;
     prevActiveRef.current = active;
     const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (!open || !wasOpen) return;
+    prevOpenRef.current = ownsHistory;
+    if (!ownsHistory || !wasOpen) return;
     if (prev === 'home' && active !== 'home') { histRef.current.push({ type: 'doc' }); pushHist(); }
     // A failed preview or the Files tab can return to the listing without
     // a browser Back. A real Back already popped the preview above.
@@ -217,19 +261,19 @@ export default function FileManager({
       depthRef.current--;
       historyLayer.unwind(1);
     }
-  }, [active, open, historyLayer]);
+  }, [active, ownsHistory, historyLayer]);
 
   // popstate handler + base entry, bound once per open. Cleanup unwinds any entries we still own when
   // the sheet is dismissed by a button (minimize / tab ✕) rather than by Back.
   useEffect(() => {
-    if (!open) return undefined;
+    if (!ownsHistory) return undefined;
     histRef.current = [];
     depthRef.current = 0;
     pushHist(); // base entry for the open sheet
     return () => {
       if (depthRef.current > 0) { historyLayer.unwind(depthRef.current); depthRef.current = 0; }
     };
-  }, [open]);
+  }, [ownsHistory]);
   // Snap to the active pane's LIVE cwd (re-fetched each press, so a mid-session `cd` is honored).
   const jumpToCwd = async (): Promise<void> => {
     if (!pane) return;
@@ -263,8 +307,8 @@ export default function FileManager({
       const storedDir: unknown = getBrowseDir(windowId);
       const remembered = typeof storedDir === 'string' && storedDir ? storedDir : null;
       let target: string | null = null;
-      if (remembered) { try { await fetchDir(remembered); target = remembered; } catch { /* stale → cwd */ } }
-      if (!target && pane) { try { target = cwdOf(await fetchPaneCwd(pane)); } catch { /* → $HOME */ } }
+      if (pane) { try { target = cwdOf(await fetchPaneCwd(pane)); } catch { /* Try last readable directory. */ } }
+      if (!target && remembered) { try { await fetchDir(remembered); target = remembered; } catch { /* → $HOME */ } }
       if (!cancelled && target) setBrowsePath(target);
     })();
     return () => { cancelled = true; };
@@ -274,6 +318,7 @@ export default function FileManager({
     const { key, path } = cur;
     return () => {
       const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
+      if (previewKey === key) setPreview(null);
       void editing.start(key, path, scrollTop);
     };
   })() : undefined;
@@ -329,17 +374,28 @@ export default function FileManager({
 
   return (
     <OverlayPortal>
-      <div ref={dialogRef} className={`file-sheet ${open ? 'open' : ''}`} aria-hidden={!open}
-        role={modal ? 'dialog' : undefined} aria-label={modal ? tr('filemanager.files') : undefined} aria-modal={modal || undefined}>
+      <div ref={dialogRef} className={`file-sheet file-manager${docked ? ' desktop-tool-sheet' : ''} ${open ? 'open' : ''}`} aria-hidden={!open}
+        {...(!open ? {inert: '' as const} : {})}
+        role={modal ? 'dialog' : docked ? 'region' : undefined} aria-label={modal || docked ? tr('filemanager.files') : undefined} aria-modal={modal || undefined}>
       <div className="file-tabs">
         <div className="file-tabs-scroll">
           {tabs.map((t) => (
-            <div key={t.key} className={`file-tab ${t.key === active ? 'active' : ''}`}>
-              <button className="file-tab-label" onClick={() => onActivate(t.key)}>
+            <div key={t.key} className={`file-tab ${t.key === active ? 'active' : ''}${previewKey === t.key ? ' preview' : ''}`}>
+              <button className="file-tab-label" title={t.path} onClick={() => onActivate(t.key)}
+                onDoubleClick={() => { if (previewKey === t.key) setPreview(null); }}>
                 {t.key === 'home'
                   ? <><FolderIcon />{tr('filemanager.files')}</>
-                  : <span className="file-tab-name">{t.name}</span>}
+                  : <span className="file-tab-name">{t.name}
+                    {tabs.some(other => t.key !== other.key && other.name === t.name) &&
+                      <small> · {t.key.split('/').at(-2) || '/'}</small>}
+                  </span>}
               </button>
+              {desktop && previewKey === t.key && <button type="button" className="file-tab-pin" title={toolLabel('pin')}
+                aria-label={toolLabel('pin')} onClick={() => setPreview(null)}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                  <path d="m14 3 7 7m-2-2-5 6v4l-8-8h4l6-5M4 20l6-6" />
+                </svg>
+              </button>}
               {t.key !== 'home' && (
                 <button className="file-tab-x" disabled={!!editing.states[t.key]?.pending}
                   aria-label={tr('filemanager.closeTab')} onClick={() => closeFile(t.key)}>✕</button>
@@ -347,9 +403,12 @@ export default function FileManager({
             </div>
           ))}
         </div>
-        <button ref={minimizeRef} className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
+        {!docked && <button ref={minimizeRef} className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>}
       </div>
       <div className="file-body" ref={fileBody} style={draft && keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
+        {showTree && root && <FileTree key={root} path={root} selected={cur.key}
+          expanded={expanded} onExpand={toggleDirectory} onFile={openTreeFile}
+          listing={listing?.path === root ? listing : undefined} />}
         {tabs.map((tab) => {
           const state = editing.states[tab.key];
           const tabDraft = state?.draft;
@@ -393,6 +452,7 @@ export default function FileManager({
                   {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
                 </div>
               : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
+                  {...(showTree ? {onListing} : {})}
                   projectRoot={projectDirectory?.path ?? null}
                   onJumpToCwd={pane ? jumpToCwd : null} refreshKey={refreshKey}
                   pendingFile={pendingShare ?? null} overlayActive={open}
@@ -416,11 +476,11 @@ export default function FileManager({
       </div>
       {draftCopy.fallback}
       {open && confirmEdit && <div className="settings-confirm-backdrop" onClick={() => setConfirmEdit(null)}>
-        <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={tr('doc.editDiscard')}
+        <div ref={confirmRef} className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={tr('doc.editDiscard')}
           onClick={(event) => event.stopPropagation()}>
           <h2>{tr('doc.editDiscard')}</h2>
           <div className="settings-confirm-actions">
-            <button type="button" autoFocus onClick={() => setConfirmEdit(null)}>{tr('common.cancel')}</button>
+            <button type="button" ref={cancelRef} autoFocus onClick={() => setConfirmEdit(null)}>{tr('common.cancel')}</button>
             <button type="button" className="danger" onClick={() => {
               if (confirmEdit.action === 'reload' && confirmEdit.path) void editing.start(confirmEdit.key, confirmEdit.path);
               else {

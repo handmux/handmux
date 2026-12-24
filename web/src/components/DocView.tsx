@@ -311,10 +311,10 @@ export default function DocView({
   }, [html, type]);
   // Return the reader to where they left off in THIS document.
   useDocScrollMemory(loading || reloading ? null : path, wrapRef, type === 'text' ? content || '' : html);
-  useBackButton(!!imageView, closeImageView);
-  useBackButton(infoOpen, () => setInfoOpen(false));
-  useBackButton(tocOpen, () => setTocOpen(false));
-  useBackButton(findOpen, () => closeFind());
+  useBackButton(overlayActive && !!imageView, closeImageView);
+  useBackButton(overlayActive && infoOpen, () => setInfoOpen(false));
+  useBackButton(overlayActive && tocOpen, () => setTocOpen(false));
+  useBackButton(overlayActive && findOpen, () => closeFind());
 
   // Outline for the 目录 drawer, and the anchor targets for in-document links. Heading ids are assigned
   // here (the rendered HTML carries none) from the heading TEXT, so `[见第 2 节](#第-2-节)` resolves to
@@ -342,7 +342,7 @@ export default function DocView({
   // The 更多 popover closes on a tap anywhere outside it (capture phase, so it beats other handlers —
   // same mechanics as Dropdown), on Back, or on the ✕.
   useEffect(() => {
-    if (!infoOpen) return undefined;
+    if (!overlayActive || !infoOpen) return undefined;
     const onOutside = (event: Event): void => {
       // downloadFile clicks a temporary link on document.body to hand the blob to the browser.
       if (!event.isTrusted && event.target instanceof HTMLAnchorElement && event.target.hasAttribute('download')) return;
@@ -356,7 +356,7 @@ export default function DocView({
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('click', onOutside, true);
     };
-  }, [infoOpen]);
+  }, [infoOpen, overlayActive]);
 
   useEffect(() => {
     setReloading(false);

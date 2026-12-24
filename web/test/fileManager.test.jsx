@@ -64,7 +64,22 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('anchors the open file tool to its original pane, then refreshes from the new cwd', async () => {
+    const props = { ...base, docked:true, windowId:'@2', pane:'%1', active:'home' };
+    fetchPaneCwd.mockResolvedValueOnce({cwd:'/home/u/w1'}).mockResolvedValueOnce({cwd:'/home/u/w2'});
+    const { getBrowseDir } = await import('../src/storage.js');
+    getBrowseDir.mockReturnValueOnce('/home/u/stale');
+    await render(props);
+    await render({...props,pane:'%2'});
+    expect(q('.browse-input').value).toBe('w1/');
+    await render({...props,pane:'%2',open:false});
+    await render({...props,pane:'%2'});
+    expect(q('.browse-input').value).toBe('w2/');
+    getBrowseDir.mockReset().mockReturnValue(null);
+  });
+
   it('unwinds only the rejected preview and leaves the next browser Back balanced', async () => {
+    const initial = history.state;
     const home = { ...base, active: 'home', windowId: '@1' };
     await render(home);
     await click(qa('.browse-entry').find(button => button.textContent.includes('docs')));
@@ -90,7 +105,61 @@ describe('FileManager', () => {
       });
       expect(q('.browse-input').value).toBe('');
       expect(home.onMinimize).not.toHaveBeenCalled();
+      // Wait for the base sheet to unwind before another tool takes history ownership.
+      await render({ ...home, open: false });
+      await vi.waitFor(() => expect(history.state).toEqual(initial));
     } finally { go.mockRestore(); }
+  });
+
+  it('keeps docked directory navigation and document selection out of workspace history and focus', async () => {
+    const initial = history.state;
+    const props = {...base, docked:true, focusModal:true};
+    const editor = document.createElement('textarea');
+    container.after(editor);
+    try {
+      editor.focus();
+      await render({...props, active:'home'});
+      await settle();
+      expect(q('.desktop-tool-sheet.open')).toBeTruthy();
+      expect(q('[aria-modal=true], .file-min')).toBeNull();
+      expect(document.activeElement).toBe(editor);
+      await click(qa('.browse-entry').find(row => row.textContent.includes('docs')));
+      await render(props);
+      expect(q('.doc-md h1').textContent).toBe('a');
+      expect(history.state).toEqual(initial);
+      const esc = new KeyboardEvent('keydown', {key:'Escape', cancelable:true});
+      window.dispatchEvent(esc);
+      expect(esc.defaultPrevented).toBe(false);
+      await render({...props, open:false});
+      expect(q('.desktop-tool-sheet').hasAttribute('inert')).toBe(true);
+      expect(history.state).toEqual(initial);
+    } finally { editor.remove(); }
+  });
+
+  it('retains a dirty docked editor on tool switch and cancels a pending discard independently', async () => {
+    const initial = history.state;
+    const props = {...base, docked:true, onSavedDoc:vi.fn()};
+    fetchEditableDoc.mockResolvedValue({type:'markdown', name:'a.md', revision:'before', content:'# a'});
+    await render(props);
+    await enterMarkdownEdit(editButton('doc.edit'));
+    await vi.waitFor(() => expect(markdownEditor()).not.toBeNull());
+    const editor = markdownEditor();
+    await replaceMarkdown(0,3,'# Unsaved');
+    await render({...props,open:false});
+    await render(props);
+    expect(markdownEditor()).toBe(editor);
+    expect(editor.state.doc.toString()).toBe('# Unsaved');
+    await click(q('.file-tab-x'));
+    expect(q('[role="alertdialog"]')).toBeTruthy();
+    await act(async () => {
+      const popped = new Promise(resolve => window.addEventListener('popstate', resolve, {once:true}));
+      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
+      await popped;
+    });
+    await vi.waitFor(() => expect(q('[role="alertdialog"]')).toBeNull());
+    expect(history.state).toEqual(initial);
+    expect(editor.state.doc.toString()).toBe('# Unsaved');
+    expect(base.onCloseTab).not.toHaveBeenCalled();
   });
 
   it('keeps Markdown read-only until Edit and reuses one toolbar row for editing', async () => {

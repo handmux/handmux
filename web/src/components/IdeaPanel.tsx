@@ -1,3 +1,4 @@
+import { useBackButton } from '../hooks/useBackButton.js';
 import { useToast } from '../overlays/Toast.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getIdeas as loadIdeas, setIdeas as saveIdeas } from '../storage.js';
@@ -16,6 +17,7 @@ interface IdeaPanelProps {
   open: boolean;
   session: string;
   window: string;
+  label?: string;
   onClose: () => void;
   onSend?: (text: string) => void;
   onCountChange?: (count: number) => void;
@@ -30,12 +32,14 @@ type DragState = { active: false } | { active: true; pointerId: number; id: stri
 // ≡ handle (pointer events only, see the project's KeyBar note on touch+mouse double-fire). 发送 fills
 // the bottom input box (never sends); ✕ deletes. The compose box supports the app's push-to-talk mic.
 export default function IdeaPanel({
-  open, session, window: win, onClose, onSend, onCountChange, micAvailable = false,
+  open, session, window: win, label = win, onClose, onSend, onCountChange, micAvailable = false,
   voiceMode = 'streaming',
 }: IdeaPanelProps) {
   const [list, setList] = useState<Idea[]>([]);
   const [value, setValue] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Idea | null>(null);
+  useBackButton(open && !!deleting, () => setDeleting(null));
   const [dragId, setDragId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -66,8 +70,8 @@ export default function IdeaPanel({
     const loaded = parseIdeas(loadIdeas(session, win));
     setList(loaded);
     onCountChange?.(loaded.length);
-    setValue('');
-    setEditingId(null);
+    setDeleting(null);
+    if (editingId && !loaded.some(item => item.id === editingId)) setEditingId(null);
   }, [open, session, win]);
 
   const commitVoice = (text: string): boolean => {
@@ -181,10 +185,20 @@ export default function IdeaPanel({
   const editing = editingId != null;
   return (
     <>
+      {deleting && <div className="settings-confirm-backdrop" onClick={() => setDeleting(null)}>
+        <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={t('common.delete')} onClick={e => e.stopPropagation()}>
+          <h2>{t('common.delete')} · {label}</h2>
+          <p>{deleting.text}</p>
+          <div className="settings-confirm-actions">
+            <button type="button" autoFocus onClick={() => setDeleting(null)}>{t('common.cancel')}</button>
+            <button type="button" className="danger" onClick={() => { remove(deleting.id); setDeleting(null); }}>{t('common.delete')}</button>
+          </div>
+        </div>
+      </div>}
       <div className="cmd-backdrop" onClick={onClose} />
       <div className="idea-panel" role="dialog" aria-label={t('idea.title')}>
         <div className="cmd-head">
-          <span className="cmd-title">{t('idea.title')}{win ? ` · ${win}` : ''}{list.length > 0 && <span className="idea-head-count">{list.length}</span>}</span>
+          <span className="cmd-title">{t('idea.title')}{label ? ` · ${label}` : ''}{list.length > 0 && <span className="idea-head-count">{list.length}</span>}</span>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
 
@@ -228,7 +242,7 @@ export default function IdeaPanel({
               >≡</button>
               <span className="idea-text" onClick={() => startEdit(idea)}>{idea.text}</span>
               {onSend && <button className="idea-send" onClick={() => onSend(idea.text)} aria-label={t('idea.fillInput')}>{t('idea.send')}</button>}
-              <button className="idea-del" onClick={() => remove(idea.id)} aria-label={t('common.delete')}>✕</button>
+              <button className="idea-del" onClick={() => setDeleting(idea)} aria-label={t('common.delete')}>{t('common.delete')}</button>
             </div>
           ))}
         </div>

@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import type { MutableRefObject } from 'react';
 import { fetchPaneCwd, gitWorktree, gitRepos as apiRepos, gitCommit } from '../api.js';
-import { getGitRepos, addGitRepos, removeGitRepo, replaceGitRepo } from '../storage.js';
+import { useOpeningPane } from '../layout/toolWorkspace.js';
+import { getBrowseDir, setBrowseDir, getGitRepos, addGitRepos, removeGitRepo, replaceGitRepo } from '../storage.js';
 import { GitReader, type GitEntry } from './GitReader.js';
 import { GitChanges } from './GitChanges.js';
 import DirPicker from './DirPicker.jsx';
@@ -16,6 +17,7 @@ import {
 import type { GitCommitDetail } from '../gitContracts.js';
 import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
 import { GitHome, type GitPage } from './GitHome.js';
+import './desktopToolContents.css';
 
 type DrillFrame =
   | { kind: 'compare' | 'local' }
@@ -34,6 +36,8 @@ interface DrillData {
 
 export interface GitPanelProps {
   open: boolean;
+  docked?: boolean;
+  desktop?: boolean;
   projectDirectory?: ProjectToolDirectory | null;
   onRetryProjectDirectory?: (() => void) | null;
   pane?: string | null;
@@ -59,19 +63,22 @@ export const basename = (path: string | null | undefined): string => (
 );
 
 export default function GitPanel(props: GitPanelProps) {
+  const pane = useOpeningPane(props.open, props.windowId, props.pane);
   const sessionView = useRef<SessionGitView>({repo: null, folded: [false, false]});
   // The sheet owns the slide transition. Only the contents (including pending
   // directory picks and drill history) belong to the project that opened it.
   return (
     <OverlayPortal>
-      <div className={`file-sheet git-sheet ${props.open ? 'open' : ''}`} aria-hidden={!props.open}>
-        <GitPanelContents key={props.projectDirectory?.owner ?? 'session'} {...props} sessionView={sessionView} />
+      <div className={`file-sheet git-sheet${props.docked ? ' desktop-tool-sheet' : ''} ${props.open ? 'open' : ''}`}
+        {...(!props.open ? {inert: '' as const} : {})}
+        {...(props.docked ? {role: 'region', 'aria-label': 'Git'} : {})} aria-hidden={!props.open}>
+        <GitPanelContents key={props.projectDirectory?.owner ?? 'session'} {...props} pane={pane ?? null} sessionView={sessionView} />
       </div>
     </OverlayPortal>
   );
 }
 
-function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirectory, pane, windowId, onClose, sessionView }:
+function GitPanelContents({ open, docked = false, desktop = false, projectDirectory = null, onRetryProjectDirectory, pane, windowId, onClose, sessionView }:
   GitPanelProps & {sessionView: MutableRefObject<SessionGitView>}) {
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -88,11 +95,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const binding = useRef(0);
   const [pickOpen, setPickOpen] = useState(false);
   const [seedCwd, setSeedCwd] = useState<string | null>(null); // DirPicker start dir
-  // Always-fresh windowId ref — onPick is async and captures a closure; using the ref means we
-  // always write to storage under the windowId that's valid at the time the pick resolves, not the
-  // stale one from when the callback was created (e.g. when current was briefly null).
   const windowIdRef = useRef(windowId);
-  useEffect(() => { windowIdRef.current = windowId; }, [windowId]);
+  windowIdRef.current = windowId;
   const projectDirectoryRef = useRef(projectDirectory);
   projectDirectoryRef.current = projectDirectory;
 
@@ -135,52 +139,74 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   // pushState made inside a popstate handler, which would unbalance history and exit the app). A
   // close-by-button unwinds the remaining entries in the cleanup. The on-screen ‹ routes through
   // window.history.back(); DirPicker balances its own Back/close lifecycle independently.
+  const ownsHistory = open && !docked;
   const stackRef = useRef(stack); stackRef.current = stack;
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
   const depthRef = useRef(0);   // # of our live history entries (base + drills)
   const pushHist = (): void => { historyLayer.push(() => window.history.pushState({ gitOverlay: true }, '')); depthRef.current += 1; };
-  const pushDrill = (frame: DrillFrame): void => { pushHist(); setStack((current) => [...current, frame]); };
+  const pushDrill = (frame: DrillFrame): void => { if (ownsHistory) pushHist(); setStack((current) => [...current, frame]); };
   const openPicker = (): void => { setPickOpen(true); };
-  const historyLayer = useHistoryLayer(open, () => {
+  const historyLayer = useHistoryLayer(ownsHistory, () => {
     depthRef.current = Math.max(0, depthRef.current - 1);
     if (stackRef.current.length) { setError(null); setStack((s) => s.slice(0, -1)); return; }
     onCloseRef.current?.();
   });
   useEffect(() => {
-    if (!open) return undefined;
-    pushHist();                       // base entry for the open panel
+    if (!ownsHistory) return undefined;
+    // A docked tool may already be several pages deep when the viewport narrows.
+    pushHist();
+    for (const _frame of stackRef.current) pushHist();
     return () => {
       // Closed by a button (not Back): drop whatever entries we still own so history stays balanced.
       if (depthRef.current > 0) { historyLayer.unwind(depthRef.current); depthRef.current = 0; }
     };
-  }, [open]);
+  }, [ownsHistory]);
   useEffect(() => {
     // Drop the old project's drill levels when its directory changes, keeping the sheet's base.
-    if (open && directoryPath !== undefined && depthRef.current > 1) {
+    if (ownsHistory && directoryPath !== undefined && depthRef.current > 1) {
       historyLayer.unwind(depthRef.current - 1);
       depthRef.current = 1;
     }
   }, [open, directoryPath, historyLayer]);
 
+  // A tool switch keeps the review DOM (including selected lines and scroll).
+  // A different session window or project directory must load its own repositories.
+  const reviewScope = JSON.stringify([windowId, pane, projectDirectory?.owner, directoryPath]);
+  const loadedScope = useRef<string | null>(null);
+  const projectKey = projectDirectory?.path
+    ? JSON.stringify(['git', projectDirectory.owner, projectDirectory.path]) : null;
   // On open: load bound repos. If none and a pane is given, discover repos under the pane's cwd and
   // bind them. Guard every setState behind a cancelled flag (the discovery is async → may resolve
   // after the panel closes / unmounts).
   useEffect(() => {
     const request = ++binding.current;
-    if (!open) { setStack([]); setActive(null); return; }
+    if (!open) {
+      setPickOpen(false);
+      if (docked && active && loadedScope.current === reviewScope) return;
+      loadedScope.current = null;
+      setStack([]); setActive(null); return;
+    }
+    const retained = docked && active && loadedScope.current === reviewScope;
+    if (retained && (projectDirectory || !pane)) return;
     let cancelled = false;
     const ownsRead = () => !cancelled && binding.current === request && projectDirectoryRef.current === projectDirectory;
-    setStack([]); setError(null); setNotice(null);
+    const reset = () => {
+      setStack([]); setRepos([]); setActive(null);
+      setError(null); setNotice(null);
+    };
+    if (!retained) reset();
     if (projectDirectory && !projectDirectory.path) return;
     const stored = stringList(getGitRepos(windowId));
-    setRepos([]); setActive(null);
     (async () => {
       try {
         const cwd = projectDirectory?.path ?? (pane ? cwdOf(await fetchPaneCwd(pane).catch(() => null)) : null);
         if (!ownsRead()) return;
-        if (cwd) setSeedCwd(cwd);
+        if (retained && cwd === seedCwd) return;
+        if (retained) reset();
+        loadedScope.current = reviewScope;
+        setSeedCwd(cwd);
         if (!projectDirectory && stored.length) {
-          const previous = sessionView.current.repo;
+          const previous = docked && pane ? null : sessionView.current.repo;
           const bound = previous && stored.includes(previous) ? previous : stored[0]!;
           const live = cwd ? await gitWorktree(cwd).catch(() => null) : null;
           if (!ownsRead()) return;
@@ -200,7 +226,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         if (!ownsRead()) return;
         const next = found.length ? stringList(addGitRepos(windowId, found)) : stored;
         setRepos(next);
-        setActive((projectDirectory ? found[0] : next[0]) ?? null);
+        const remembered = projectKey && getBrowseDir(projectKey);
+        setActive(remembered && next.includes(remembered) ? remembered : (projectDirectory ? found[0] : next[0]) ?? null);
         if (projectDirectory) setProjectReposLoaded(true);
       } catch (caught) {
         if (!ownsRead()) return;
@@ -227,26 +254,31 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
     return () => { cancelled = true; };
   }, [open, repo, commit, viewKey]);
 
-  // Both the on-screen ‹ and hardware Back go through history so they share the one back path above.
-  const goBack = useCallback(() => { window.history.back(); }, []);
+  const goBack = () => {
+    if (!docked) { window.history.back(); return; }
+    setError(null);
+    setStack(current => current.slice(0, -1));
+  };
 
   const switchRepo = (path: string): void => {
-    if (!projectDirectory) sessionView.current.repo = path;
+    if (projectKey) setBrowseDir(projectKey, path);
+    else sessionView.current.repo = path;
     setActive(path); setStack([]);
   };
   const onPick = async (dir: string): Promise<void> => {
     const request = ++binding.current;
     setError(null);
+    // The picker closes before discovery completes. Never apply its result to another window.
+    const ownsPick = () => mountedRef.current && binding.current === request && windowId === windowIdRef.current
+      && projectDirectory === projectDirectoryRef.current;
     setPickOpen(false);      // DirPicker cleanup balances the history entry it owns.
     setNotice(null);
     try {
       const found = parseGitRepos(await apiRepos(dir));
-      if (!mountedRef.current || binding.current !== request || projectDirectory !== projectDirectoryRef.current) return;
+      if (!ownsPick()) return;
       if (!found.length) { setNotice(t('git.noRepoInDir')); return; }
       const foundPaths = found.map((repo) => repo.path);
-      // Use the ref so we always write to the current windowId even if the prop was stale in this closure.
-      const wid = windowIdRef.current;
-      const next = wid ? stringList(addGitRepos(wid, foundPaths)) : foundPaths;
+      const next = windowId ? stringList(addGitRepos(windowId, foundPaths)) : foundPaths;
       // Functional updater: append to whatever the current list is (avoids stale-closure overwrite).
       setRepos((prev) => {
         const merged = [...prev];
@@ -256,7 +288,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
       const firstNew = foundPaths.find((path) => !repos.includes(path)) ?? foundPaths[0];
       if (firstNew) switchRepo(firstNew);
     } catch (caught) {
-      if (!mountedRef.current || binding.current !== request || projectDirectory !== projectDirectoryRef.current) return;
+      if (!ownsPick()) return;
       if (errorMessage(caught) === 'outside home') setNotice(t('git.outsideRoots'));
       else setError(t('git.errReadDir'));
     }
@@ -265,7 +297,10 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
     removeGitRepo(windowId, path);
     const next = repos.filter(item => item !== path);
     setRepos(next);
-    if (active === path) { setActive(next[0] ?? null); setStack([]); }
+    if (active === path) {
+      if (next[0]) switchRepo(next[0]);
+      else { setActive(null); setStack([]); }
+    }
   };
 
   const shown = data && data.key === viewKey ? data.payload : null;
@@ -287,6 +322,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
             <button className="git-back" aria-label={t('common.back')} title={t('common.back')} onClick={goBack}><ChevronRightIcon /></button>
             <span className="git-drill-title">
               <GitIcon />
+              {docked && active && <span className="git-drill-repo" title={active}>{basename(active)}</span>}
               {drill?.kind === 'diff' ? <span key="reader" className="git-reader-title" ref={setReaderTitle} />
                 : <span className="git-title-text">{title}</span>}
             </span>
@@ -304,7 +340,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         )}
         {active && (!drill || drill.kind === 'compare' || drill.kind === 'local') &&
           <button className="git-action git-refresh" aria-label={t('git.refresh')} onClick={refresh}><RefreshIcon /></button>}
-        <button className="file-min" aria-label={t('git.collapse')} title={t('git.collapse')} onClick={() => onClose?.()}><ChevronDownIcon /></button>
+        {!docked && <button className="file-min" aria-label={t('git.collapse')} title={t('git.collapse')} onClick={() => onClose?.()}><ChevronDownIcon /></button>}
       </div>
 
       <div className="git-body">
@@ -318,7 +354,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
           </div>
         )}
 
-        {active && drill?.kind === 'diff' && <GitReader titleHost={readerTitle} repo={drill.repo} entries={drill.entries} index={drill.index} onChanged={refresh}
+        {active && drill?.kind === 'diff' && <GitReader desktop={desktop} docked={docked} visible={open} titleHost={readerTitle} repo={drill.repo} entries={drill.entries} index={drill.index} onChanged={refresh}
           onIndex={index => setStack(prev => [...prev.slice(0,-1), {...drill, index}])} />}
         {repo && commit && !error && <div className="git-scroll" hidden={drill?.kind === 'diff'}>
           {!shown ? <div className="git-loading">{t('common.loading')}</div> :
@@ -329,8 +365,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
                 onRead={(entries,index) => pushDrill({kind:'diff',repo,entries,index})} />
             </div>}
         </div>}
-        {open && active && <div className="git-body" style={{paddingBottom:0,display: drill?.kind === 'diff' || commit ? 'none' : 'flex'}}>
-          <GitHome key={active} root={active} page={page} revision={revision} refresh={refresh}
+        {(open || docked) && active && <div className="git-body" style={{paddingBottom:0,display: drill?.kind === 'diff' || commit ? 'none' : 'flex'}}>
+          <GitHome key={active} visible={open} root={active} page={page} revision={revision} refresh={refresh}
             replaceBinding={path => {
               replaceGitRepo(windowId, active, path);
               setRepos(prev => [...new Set(prev.map(p => p === active ? path : p))]);
@@ -346,8 +382,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         </div>}
       </div>
 
-      <DirPicker
-        open={pickOpen}
+      <DirPicker className="tool-directory"
+        open={open && pickOpen}
         seedCwd={seedCwd}
         projectRoot={projectDirectory?.path ?? null}
         pane={pane ?? null}

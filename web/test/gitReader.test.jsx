@@ -16,6 +16,20 @@ const added = { diff: 'diff --git a/a b/a\n@@ -0,0 +1 @@\n+body {}\n', truncated
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 describe('GitReader', () => {
+  it('opens current source inside the docked reader without creating a modal layer', async () => {
+    const initial = history.state;
+    gitDiff.mockResolvedValueOnce(added);
+    fetchDoc.mockResolvedValueOnce({ name:'theme.css', type:'text', content:'source' });
+    const {container} = render(<GitReader {...props} docked />);
+    fireEvent.click(await screen.findByRole('button', {name:t('git.reader.open')}));
+    await screen.findByText('source', {}, {timeout:5000});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(history.state).toEqual(initial);
+    fireEvent.click(screen.getByRole('button', {name:t('common.back')}));
+    expect(container.querySelector('.git-reader-current')).toBeNull();
+    expect(container.querySelector('.git-reader-content')).toBeTruthy();
+  });
+
   it('highlights Java without interpreting source as markup or changing the copied line', async () => {
     const code = 'public final class Main implements Runnable { protected boolean b = true; } // <img src=x>';
     gitDiff.mockResolvedValueOnce({ ...added, diff: added.diff.replace('body {}', code) });

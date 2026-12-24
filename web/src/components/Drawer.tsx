@@ -1,17 +1,18 @@
+import { useNavigationDensity } from './desktopNavigationDensity.js';
+import { useDesktopNavigation } from './useDesktopNavigation.js';
+import { insertAt } from './desktopNavigationOrder.js';
 import { useToast } from '../overlays/Toast.js';
+import './drawerNavigation.css';
 import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
 import {projectItems,type ProjectItem} from '../projectTask/projectItems.js';
 import type {ProjectTerminalSnapshot} from '../projectTask/contracts.js';
 import {reportBound} from '../push.js';
-// The drawer lists only the sessions this device has bound (stored locally) — not every live
-// tmux session. Binding/validation happens in the BindSession modal; here we just show the
-// pinned names, let the user open or unbind one, and open the bind modal. Below that, a collapsible
-// "外部 Agent" lists agents running outside tmux (orphans) — tap 在终端中继续 to resume
-// one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
+// Both lists use device-local bindings. The main workspace determines the current row,
+// never which section is visible. Browsing and management do not change the workspace.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';
-import { subscribeProjectAgents, useProjectAgents } from '../projectTask/useProjectAgents.js';
+import { subscribeProjectAgents, useProjectAgents, reorderProjectItems } from '../projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './ProjectAgentSheet.js';
 import type { Project, ProjectAgentRole } from '../projectTask/contracts.js';
 import AddProjectSheet from './AddProjectSheet.js';
@@ -132,16 +133,40 @@ function DrawerInboxDot({view, className}: {view: InboxView | null | undefined; 
   return view ? <span className={`${className} ${view}`} role="img" aria-label={VIEW_LABEL[view]}/> : null;
 }
 
-function SectionHeader({name, label = name, expanded, current, icon, onToggle, children}: {
-  name: string; label?: ReactNode; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
+function useDrawerGroup(group: 'projects' | 'sessions') {
+  const key = 'handmux.drawer.group.' + group;
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem(key) !== 'collapsed'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(key, expanded ? 'expanded' : 'collapsed'); } catch { /* device preference unavailable */ }
+  }, [key, expanded]);
+  return [expanded, setExpanded] as const;
+}
+
+function GroupHeading({ label, count, expanded, onToggle }: {
+  label: string; count: number; expanded: boolean; onToggle: () => void;
 }) {
-  return <div className={`session-section-header${expanded ? ' is-open' : ''}`} role="treeitem" aria-expanded={expanded} onClick={onToggle}>
-    <button type="button" aria-expanded={expanded} aria-current={current ? 'page' : undefined} className="session-section-title">
-      <span className="session-section-icon">{icon}</span><span className="session-section-label">{label}</span>
+  return <h2 className="drawer-section-heading">
+    <button type="button" aria-expanded={expanded} onClick={onToggle}>
+      {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+      <span>{label}</span>
+      <span className="drawer-section-count">{count}</span>
     </button>
-    <button type="button" className={`session-section-toggle${expanded ? ' is-open' : ''}`} aria-expanded={expanded}
-      aria-label={`${name} — ${t(expanded ? 'doc.tocCollapse' : 'doc.tocExpand')}`}><ChevronDownIcon /></button>
-    {children && <div className="session-window-actions">{children}</div>}
+  </h2>;
+}
+
+type RowDrag = ReturnType<ReturnType<typeof useDesktopNavigation>['bind']>;
+
+function SectionHeader({drag, name, label = name, expanded, current, icon, onToggle, children}: {
+  drag?: RowDrag; name: string; label?: ReactNode; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
+}) {
+  return <div {...drag} className={`session-section-header${expanded ? ' is-open' : ''}`} role="treeitem" aria-expanded={expanded} onClick={onToggle}>
+    <button type="button" aria-expanded={expanded} aria-label={name} title={name} aria-current={current ? 'page' : undefined} className="session-section-title">
+      <span className="session-section-icon">{icon}</span><span className="session-section-label">{label}</span>
+      <span className={`session-section-toggle${expanded ? ' is-open' : ''}`} aria-hidden="true"><ChevronDownIcon /></span>
+    </button>
+    {children && <div className="session-window-actions" onClick={event => event.stopPropagation()}>{children}</div>}
   </div>;
 }
 
@@ -160,15 +185,25 @@ export interface DrawerOrphan {
 interface DrawerProps {
   savedProject?:Project|null;
   open: boolean;
+  desktopNavigation?: boolean;
+  onReorderSession?: (visible: string[], name: string, destination: number) => void;
+  onReorderWindow?: (session: TmuxSession, order: string[], id: string, destination: number) => void;
+  desktopMode?: 'pinned' | 'peek' | 'closed' | undefined;
+  onDesktopPointerEnter?: (() => void) | undefined;
+  onDesktopPointerLeave?: (() => void) | undefined;
   onOpen?: () => void;
   currentSessionName?: string | null;
   currentSessionId?: string | null;
   currentProjectId?: string | null;
   currentProjectRoleId?: string | null;
   currentProjectTerminalId?:string|null;
-  onAddProjectItem?:(project:Project)=>void;
+  onAddProjectItem?: (project: Project) => void;
+  onCreateProjectAgent?: (project: Project) => void;
+  onCreateProjectTerminal?: (project: Project) => void;
+  onAdoptProjectItem?: (project: Project, kind: 'agent' | 'terminal') => void;
   onSelectProjectTerminal?:(project:Project,snapshot:ProjectTerminalSnapshot)=>void;
   onManageProjectTerminal?:(project:Project,snapshot:ProjectTerminalSnapshot,items:ProjectItem[])=>void;
+  currentWindows?: TmuxWindow[] | undefined;
   currentWindowId?: string | null;
   currentPaneId?: string | null;
   currentPanes?: readonly TmuxPane[];
@@ -184,9 +219,6 @@ interface DrawerProps {
   onClose: () => void;
   orphans?: DrawerOrphan[];
   onTakeoverRequest?: (orphan: DrawerOrphan) => void;
-  projectTaskBeta?: boolean;
-  onSwitchProject?: () => void;
-  onSwitchSession?: () => void;
   onOpenSettings?: () => void;
   reloadRequired?: boolean;
   onReloadApp?: () => void;
@@ -228,14 +260,22 @@ export interface DrawerSelection {
 }
 
 export default function Drawer({
-  savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
+  desktopNavigation = false, onReorderSession, onReorderWindow, desktopMode, onDesktopPointerEnter, onDesktopPointerLeave,
+  savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindows, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
-  onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
+  onUnbindProject = () => {}, onSelectProjectAgent = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
-  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onSelectProject,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
+  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onSelectProject,onAddProjectItem,onCreateProjectAgent,onCreateProjectTerminal,onAdoptProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
 }: DrawerProps) {
+  const navigation = useDesktopNavigation(desktopNavigation);
+  const density = useNavigationDensity();
+  const [projectsExpanded, setProjectsExpanded] = useDrawerGroup('projects');
+  const [sessionsExpanded, setSessionsExpanded] = useDrawerGroup('sessions');
+  useLayoutEffect(() => {
+    if (boundRevealRevision) setSessionsExpanded(true);
+  }, [boundRevealRevision, setSessionsExpanded]);
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
       return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string'))] : [];
@@ -243,8 +283,9 @@ export default function Drawer({
   });
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
   const [sessionDirectory, setSessionDirectory] = useState<Record<string, TmuxSession>>({});
-  const currentSessionName = currentSessionId === undefined || (selectedSessionName
-    && currentSessionId === sessionDirectory[selectedSessionName]?.id) ? selectedSessionName : null;
+  const currentSessionName = rootView === 'session' && selectedSessionName
+    && (currentSessionId === undefined || currentSessionId === sessionDirectory[selectedSessionName]?.id)
+    ? selectedSessionName : null;
   const visibleBound = bound.filter((name) => !sessionDirectory[name]?.projectOwned
     && (!isRexSessionBinding(name) || Boolean(sessionDirectory[name])));
   const [agentTarget, setAgentTarget] = useState<{projectId: string; role: ProjectAgentRole | null} | null>(null);
@@ -278,8 +319,12 @@ export default function Drawer({
   }, [expandedProjects]);
   const projectById = new Map(projects.filter(project => !project.archivedAt).map(project => [project.id, project]));
   const orderedProjects = boundProjectIds.flatMap(id => projectById.has(id) ? [projectById.get(id)!] : []);
-  const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
-  const terminals=useProjectTerminals(orderedProjects.map(project=>project.id),open&&rootView==='project');
+  // Project inbox dots come from the aggregate. A collapsed group only needs
+  // its member lists when the user opens management or creates an Agent.
+  const memberIds = orderedProjects.flatMap(({id}) =>
+    (projectsExpanded && expandedProjects[id] !== false) || id === menuProjectId || id === agentTarget?.projectId ? [id] : []);
+  const projectAgents = useProjectAgents(memberIds, open);
+  const terminals = useProjectTerminals(memberIds, open);
   const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
   const projectToast = useToast();
   const deletionToast = useToast();
@@ -299,6 +344,7 @@ export default function Drawer({
   const bindProject = (project: Project): void => {
     if (projectAgents.isProjectRemoved(project.id)) return;
     setBoundProjectIds(ids => ids.includes(project.id) ? ids : [...ids, project.id]);
+    setProjectsExpanded(true);
     setRevealedProject(project.id);
     setExpandedProjects(rows => ({...rows, [project.id]: true}));
     setAddingProject(false);
@@ -364,17 +410,18 @@ export default function Drawer({
       }
     } finally { projectActionBusyRef.current = false; setProjectDeleteBusy(false); }
   };
-  const moveProject = (id: string, direction: 'up' | 'down'): void => {
-    const visible = orderedProjects.map(project => project.id);
-    const visibleIndex = visible.indexOf(id);
-    const neighbor = visible[visibleIndex + (direction === 'up' ? -1 : 1)];
-    if (visibleIndex < 0 || !neighbor) return;
-    const ids = [...boundProjectIds, ...visible.filter(projectId => !boundProjectIds.includes(projectId))];
-    const index = ids.indexOf(id); const target = ids.indexOf(neighbor);
-    [ids[index], ids[target]] = [ids[target]!, ids[index]!]; setBoundProjectIds(ids);
+  const projectIds = orderedProjects.map(project => project.id);
+  const reorderProject = (id: string, destination: number): void => {
+    const next = insertAt(boundProjectIds, projectIds, id, destination);
+    if (next) setBoundProjectIds(next);
   };
+  const moveProject = (id: string, direction: 'up' | 'down'): void => {
+    reorderProject(id, projectIds.indexOf(id) + (direction === 'up' ? -1 : 1));
+  };
+  // Devices with only independent sessions need the shared catalog only when adding a project.
+  const needsCatalog = open && (boundProjectIds.length > 0 || addingProject);
   useEffect(() => {
-    if (!open || rootView !== 'project') return;
+    if (!needsCatalog) return;
     // Only changes concurrent with this list can supersede its rows.
     const changes = new Map<string, Project | null>();
     projectMutations.current = changes;
@@ -404,7 +451,7 @@ export default function Drawer({
       setCatalogLoading(false);
     });
     return () => { projectMutations.current = null; };
-  }, [open, rootView, projectRetry]);
+  }, [needsCatalog, projectRetry]);
   const addProject = async ({name, rootPath, description}: ProjectDraft): Promise<void> => {
     if (creatingProjectRef.current) return;
     creatingProjectRef.current = true;
@@ -447,14 +494,14 @@ export default function Drawer({
     return Boolean(id && id === topologyCache.current.ids[name]);
   };
   const [expandedPreferences, setExpandedPreferences] = useState<Record<string, boolean>>(() => readExpandedSessions(bound));
-  const expandedSessions = new Set(bound.filter((name) => expandedPreferences[name] !== false));
+  const expandedSessions = new Set(sessionsExpanded ? bound.filter((name) => expandedPreferences[name] !== false) : []);
   const [pendingWindow, setPendingWindow] = useState<{ sessionName: string; windowId: string } | null>(null);
   // Keep the identity shown when the menu opened through the confirmation tap.
   const [menuTarget, setMenuSession] = useState<{ name: string; session?: TmuxSession } | null>(null);
   const menuSession = menuTarget?.name;
   const menuIdentity = menuTarget?.session;
   useBackButton(!!menuSession, () => setMenuSession(null));
-  useEffect(() => { if(!open || rootView!=='session')setMenuSession(null); }, [open,rootView]);
+  useEffect(() => { if(!open)setMenuSession(null); }, [open]);
   const pendingSelectionRef = useRef<object | null>(null);
   const selectDrawerWindow = (selection: DrawerSelection): void => {
     const owner={};pendingSelectionRef.current=owner;
@@ -468,6 +515,36 @@ export default function Drawer({
   const drawerScrollContentRef = useRef<HTMLDivElement>(null);
   const drawerRevealKeyRef = useRef<string | null>(null);
   const boundRevealKeyRef = useRef<number | null>(null);
+  // The pane picker and management dialogs are siblings of the drawer (some are portals).
+  // Defer hover dismissal while a user moves off the list to interact with one.
+  const desktop = desktopMode !== undefined;
+  const menuOpen = !!(openPaneWindow || menuSession || menuProjectId || renameTarget || addingProject || agentTarget);
+  const leavePending = useRef(false);
+  const leaveDesktopNavigation = (): void => {
+    if (menuOpen) leavePending.current = true;
+    else onDesktopPointerLeave?.();
+  };
+  const desktopHover = desktop && open ? {
+    onPointerEnter: () => {
+      leavePending.current = false;
+      onDesktopPointerEnter?.();
+    },
+    onPointerLeave: leaveDesktopNavigation,
+    onBlur: (event: React.FocusEvent<HTMLDivElement>) => {
+      // A keyboard user can outlast the hover close timer while focus stays inside.
+      if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover')) {
+        leaveDesktopNavigation();
+      }
+    },
+  } : {};
+  useEffect(() => {
+    if (!desktop || !open) leavePending.current = false;
+    if (leavePending.current && !menuOpen) {
+      leavePending.current = false;
+      onDesktopPointerLeave?.();
+    }
+  }, [desktop, open, menuOpen, onDesktopPointerLeave]);
+
   const swipeRef = useRef<{ startX: number | null; startY: number; active: boolean; baseOpen: boolean; touchId: number | null }>({ startX: null, startY: 0, active: false, baseOpen: open, touchId: null });
   const swipeOffsetRef = useRef(0);
   const [swipeOffset, setSwipeOffset] = useState<number | null>(null);
@@ -480,6 +557,10 @@ export default function Drawer({
       swipeOffsetRef.current = 0;
       setSwipeOffset(null);
     };
+    if (desktop) {
+      cancelSwipe();
+      return;
+    }
     const onTouchStart = (event: TouchEvent): void => {
       if (event.touches.length !== 1) return;
       const touch = event.touches[0];
@@ -567,13 +648,14 @@ export default function Drawer({
       window.removeEventListener('touchcancel', onTouchCancel, true);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
-  }, [open, onClose, onOpen]);
+  }, [desktop, open, onClose, onOpen]);
 
   // Browsers other than iOS do not expose Safari's rubber-band affordance. Keep the
   // native scroll path for regular movement, but add a small damped translation when
   // the list is pulled past either edge. This is deliberately local to the scroll
   // region so it cannot move the fixed header/footer or steal the drawer swipe.
   useEffect(() => {
+    if (desktop) return;
     const scroll = drawerScrollRef.current;
     const content = drawerScrollContentRef.current;
     if (!scroll || !content) return;
@@ -704,7 +786,7 @@ export default function Drawer({
       scroll.removeEventListener('wheel', onWheel);
       cancel();
     };
-  }, []);
+  }, [desktop]);
 
   useEffect(() => {
     try { localStorage.setItem(EXPANDED_SESSIONS_KEY, JSON.stringify(expandedPreferences)); } catch { /* best effort */ }
@@ -764,7 +846,7 @@ export default function Drawer({
       }
     } else if (!sessionsReady || !currentSessionName) return;
 
-    const title = scroll.querySelector<HTMLElement>('.session-section-title[aria-current="page"]');
+    const title = scroll.querySelector<HTMLElement>('.session-section.is-current .session-section-title');
     const memberSelected = project ? currentProjectRoleId || currentProjectTerminalId : currentWindowId;
     const target = memberSelected && title?.getAttribute('aria-expanded') === 'true'
       ? scroll.querySelector<HTMLElement>('.session-window-row.is-current')
@@ -780,7 +862,7 @@ export default function Drawer({
   // A newly pinned session is appended to the list. Keep the drawer open and move to its end only
   // when that new row (or its loaded window list) falls outside the visible scroll region.
   useLayoutEffect(() => {
-    if (!open || rootView !== 'session' || !sessionsReady || boundRevealRevision === 0) return;
+    if (!open || !sessionsReady || boundRevealRevision === 0) return;
     const latestName = bound[bound.length - 1];
     if (!latestName) return;
     const scroll = drawerScrollRef.current;
@@ -793,7 +875,7 @@ export default function Drawer({
     const isVisible = rect.top >= scrollRect.top && rect.bottom <= scrollRect.bottom;
     if (!isVisible) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
     boundRevealKeyRef.current = boundRevealRevision;
-  }, [open, rootView, sessionsReady, boundRevealRevision, bound, sessionDirectory, sessionWindows[bound[bound.length - 1] || '']]);
+  }, [open, rootView, sessionsReady, sessionsExpanded, boundRevealRevision, bound, sessionDirectory, sessionWindows[bound[bound.length - 1] || '']]);
 
   const boundKey = JSON.stringify(bound);
   const expandedKey = JSON.stringify([...expandedSessions]);
@@ -817,6 +899,52 @@ export default function Drawer({
       return Object.fromEntries(Object.entries(current).filter(([id]) => live.has(id)));
     });
   };
+
+  const applyOutlinePanes = (windows: Record<string, TmuxWindow[]>, refreshed: TmuxWindow[]): void => {
+    prunePanes(windows);
+    setWindowPanes((current) => {
+      let next = current;
+      for (const window of refreshed) {
+        // Parallel window and pane reads can straddle a split. Keep the last complete rows.
+        if (!window.paneList || window.paneList.length < window.panes) continue;
+        const snapshot = { id: window.id, panes: window.paneList };
+        const previous = current[snapshot.id]?.panes || [];
+        const previousById = new Map(previous.map((pane) => [pane.id, pane] as const));
+        const sameCommand = previous.filter(old => snapshot.panes.some(pane => pane.id === old.id && pane.command === old.command));
+        const merged = mergePaneAgents(sameCommand, snapshot.panes);
+        const shapeChanged = !samePaneShape(previous, merged);
+        const agentChanged = merged.some((pane) => {
+          const old = previousById.get(pane.id);
+          return old?.agent !== pane.agent || old?.agentIdentityPending !== pane.agentIdentityPending
+            || Object.hasOwn(old ?? {}, 'agent') !== Object.hasOwn(pane, 'agent');
+        });
+        if (!shapeChanged && !agentChanged) continue;
+        if (next === current) next = { ...current };
+        next[snapshot.id] = { panes: merged };
+      }
+      return next;
+    });
+  };
+
+  // Rex supplies its own pane list, so the drawer's tmux identity refresh cannot
+  // detect structural changes. Accept new workspace snapshots for the same instance.
+  const previousWindows = useRef(currentWindows);
+  const mirroredSession = open && rootView === 'session' && currentWindows &&
+    currentSessionName && (desktop || isRexSessionBinding(currentSessionName)) &&
+    currentSessionId && topologyCache.current.ids[currentSessionName] === currentSessionId
+    ? currentSessionName : null;
+  useLayoutEffect(() => {
+    // Opening a mobile drawer can fetch a newer outline than the last workspace poll.
+    const changed = previousWindows.current !== currentWindows;
+    previousWindows.current = currentWindows;
+    if (!mirroredSession || !currentWindows || (!desktop && !changed)) return;
+    const cached = topologyCache.current;
+    if (cached.windows[mirroredSession] === currentWindows) return;
+    const windows = { ...cached.windows, [mirroredSession]: currentWindows };
+    topologyCache.current = { ...cached, windows };
+    setSessionWindows(windows);
+    applyOutlinePanes(windows, currentWindows.filter(window => window.id !== currentWindowId || !currentPanes.length));
+  }, [desktop, mirroredSession, currentWindows, sessionWindows, currentWindowId, currentPanes]);
 
   const dropSessions = (names: string[]): void => {
     if (!names.length) return;
@@ -862,7 +990,11 @@ export default function Drawer({
     return Promise.all(names.map(name => pending.get(name)!.result));
   };
   useEffect(() => {
-    if (rootView !== 'session' || !open) { structureRefreshSessionsRef.current.clear(); return; }
+    if (!open || bound.length === 0) {
+      structureRefreshSessionsRef.current.clear();
+      if (!bound.length) setTopologyError(null);
+      return;
+    }
     const requested = new Set(structureRefreshSessionsRef.current);
     let alive = true;
     setTopologyError(null);
@@ -897,57 +1029,37 @@ export default function Drawer({
             || cached.sessions[name]?.logicalId !== sessionsByName[name]?.logicalId));
           dropSessions(removed);
         }
-        const windows = { ...topologyCache.current.windows };
+        const beforeRead = topologyCache.current.windows;
         const fetchedAt = { ...topologyCache.current.fetchedAt };
         const targets = expanded.filter((name) => {
           if (!ids[name]) return false;
           const sessionIdentityChanged = ids[name] !== cached.ids[name];
-          if (requested.size && !expansionChanged) return requested.has(name) || !windows[name] || orderChanged || sessionIdentityChanged;
+          if (requested.size && !expansionChanged) return requested.has(name) || !beforeRead[name] || orderChanged || sessionIdentityChanged;
           if (expansionChanged) {
             // Toggling one Session must not refresh another already-visible
             // Session. A newly opened Session is the only active target; an
             // absent cache is still fetched so an interrupted first load can
             // recover without requiring a second toggle.
-            return requested.has(name) || newlyExpanded.has(name) || !windows[name] || sessionIdentityChanged;
+            return requested.has(name) || newlyExpanded.has(name) || !beforeRead[name] || sessionIdentityChanged;
           }
-          return !windows[name] || now - (fetchedAt[name] || 0) >= DRAWER_FRESH_MS || orderChanged || sessionIdentityChanged;
+          return !beforeRead[name] || now - (fetchedAt[name] || 0) >= DRAWER_FRESH_MS || orderChanged || sessionIdentityChanged;
         });
+        const rows = targets.length ? await requestSessionWindows(targets, ids) : [];
+        if (!alive) return;
+        // Workspace polling can publish a newer outline while this batch is in flight.
+        const windows = { ...topologyCache.current.windows };
         if (targets.length) {
-          const rows = await requestSessionWindows(targets, ids);
-          if (!alive) return;
           const fetchedNow = Date.now();
           const refreshed: TmuxWindow[] = [];
           targets.forEach((name, index) => {
             const row = rows[index];
             // A missing response is not an authoritative empty list.
-            if (!row || row.session.projectOwned) return;
+            if (!row || row.session.projectOwned || windows[name] !== beforeRead[name]) return;
             windows[name] = row.windows;
             fetchedAt[name] = fetchedNow;
             refreshed.push(...row.windows);
           });
-          prunePanes(windows);
-          setWindowPanes((current) => {
-            let next = current;
-            for (const window of refreshed) {
-              // Parallel window and pane reads can straddle a split. Keep the last complete rows.
-              if (!window.paneList || window.paneList.length < window.panes) continue;
-              const snapshot = { id: window.id, panes: window.paneList };
-              const previous = current[snapshot.id]?.panes || [];
-              const previousById = new Map(previous.map((pane) => [pane.id, pane] as const));
-              const sameCommand = previous.filter(old => snapshot.panes.some(pane => pane.id === old.id && pane.command === old.command));
-              const merged = mergePaneAgents(sameCommand, snapshot.panes);
-              const shapeChanged = !samePaneShape(previous, merged);
-              const agentChanged = merged.some((pane) => {
-                const old = previousById.get(pane.id);
-                return old?.agent !== pane.agent || old?.agentIdentityPending !== pane.agentIdentityPending
-                  || Object.hasOwn(old ?? {}, 'agent') !== Object.hasOwn(pane, 'agent');
-              });
-              if (!shapeChanged && !agentChanged) continue;
-              if (next === current) next = { ...current };
-              next[snapshot.id] = { panes: merged };
-            }
-            return next;
-          });
+          applyOutlinePanes(windows, refreshed);
         }
         // Publish one complete outline. Never reveal parent rows while the initial
         // expanded children are still in flight; retain the previous outline on refresh.
@@ -964,10 +1076,10 @@ export default function Drawer({
       }
     })();
     return () => { alive = false; };
-  }, [rootView, open, boundKey, expandedKey, retry, windowOrderVersion]);
+  }, [open, boundKey, expandedKey, retry, windowOrderVersion]);
 
   const identityWindows = Object.entries(sessionWindows).flatMap(([name, windows]) =>
-    bound.includes(name) && !isRexSessionBinding(name) ? windows.map(window => ({...window,
+    name !== mirroredSession && bound.includes(name) && !isRexSessionBinding(name) ? windows.map(window => ({...window,
       paneList: name === currentSessionName && window.id === currentWindowId && currentPanes.length
         ? [...currentPanes] : windowPanes[window.id]?.panes ?? window.paneList ?? []})) : []);
   const visibleWindowIds = new Set(Object.entries(sessionWindows).flatMap(([name, windows]) =>
@@ -986,10 +1098,10 @@ export default function Drawer({
     confirmationScope: JSON.stringify([navigationConfirmationScope,identitySourceRevision]),
     runs: navigationRuns,
     runsLoaded: navigationRunsLoaded,
-    enabled: open && rootView === 'session' && sessionsReady && navigationIdentityReady,
+    enabled: open && sessionsReady && navigationIdentityReady,
     scope: JSON.stringify([open, rootView, boundKey, expandedKey, windowOrderVersion, currentSessionName, currentWindowId]),
     onStructureMismatch: expected => {
-      if (!open || rootView !== 'session') return;
+      if (!open) return;
       const live = visibleIdentityWindowsRef.current.find(window => window.id === expected.id);
       if (!live || navigationStructure(live) !== navigationStructure(expected)) return;
       const name = Object.entries(sessionWindows).find(([session, windows]) => bound.includes(session)
@@ -1113,12 +1225,12 @@ export default function Drawer({
   }, [openPaneWindow]);
 
   useEffect(() => {
-    if (open && rootView === 'session') return;
+    if (open) return;
     paneRequestRef.current = null;
     setOpenPaneWindow(null);
     setPaneLoadingWindow(null);
     setPaneErrorWindow(null);
-  }, [open, rootView]);
+  }, [open]);
   const drawerWidth = drawerRef.current?.getBoundingClientRect().width || 360;
   const backdropOpacity = swipeOffset === null
     ? (open ? 1 : 0)
@@ -1142,16 +1254,38 @@ export default function Drawer({
   const paneMenuPanes = paneMenuWindow && paneMenuSessionName === currentSessionName
     && paneMenuWindow.id === currentWindowId && currentPanes.length
     ? currentPanes : paneMenuWindow ? windowPanes[paneMenuWindow.id]?.panes || EMPTY_PANES : EMPTY_PANES;
+  const hasProjects = projectsReady && orderedProjects.length > 0;
+  const hasSessions = sessionsReady && visibleBound.length > 0;
+  const empty = !hasProjects && !hasSessions && !orphans.length && !topologyError && (!projectError || !boundProjectIds.length)
+    && (projectsReady || !boundProjectIds.length) && (sessionsReady || !bound.length);
   const menuProject = orderedProjects.find(project => project.id === menuProjectId);
+  const menuRoles = menuProject && projectAgents.states[menuProject.id];
+  const menuTerminals = menuProject && terminals.states[menuProject.id];
+  const memberError = (id: string) => {
+    const agentError = projectAgents.states[id]?.error;
+    const terminalError = terminals.states[id]?.error;
+    if (!agentError && !terminalError) return null;
+    return <div className="workspace-load-error" role="alert">
+      <span>{[...new Set([agentError, terminalError].filter(Boolean))].join(' ')}</span>
+      <button type="button" onClick={() => {
+        if (agentError) void projectAgents.refresh(id);
+        if (terminalError) void terminals.refresh(id);
+      }}>{t('common.retry')}</button>
+    </div>;
+  };
   const menuProjectIndex = menuProject ? orderedProjects.indexOf(menuProject) : -1;
   return (
     <>
-      <div id="session-drawer" ref={drawerRef} className={`drawer ${open ? 'open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`} style={swipeOffset === null ? undefined : { transform: `translateX(calc(${open ? '0px' : '-100%'} + ${swipeOffset}px))` }} onContextMenu={(event) => event.preventDefault()}>
+      <div id="session-drawer" ref={drawerRef} data-desktop-mode={desktopMode} data-navigation={desktopNavigation ? "desktop" : undefined}
+        role="navigation" aria-label={t('drawer.title')}
+        {...(!open ? { inert: '' as const } : {})}
+        {...desktopHover}
+        className={`drawer ${open ? 'open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`} style={swipeOffset === null ? (desktopNavigation ? density.style : undefined) : { transform: `translateX(calc(${open ? '0px' : '-100%'} + ${swipeOffset}px))` }} onContextMenu={(event) => event.preventDefault()}>
         <div className="drawer-list">
         <div className="drawer-fixed-header">
         <div className="drawer-brand">
-          <img src="/icons/logo.svg" alt="" aria-hidden="true" />
-            <strong className="handmux-wordmark">hand<span>mux</span></strong>
+            <img src="/icons/logo.svg" alt="" aria-hidden="true" draggable={false} />
+            <strong className="handmux-wordmark drawer-brand-wordmark">hand<span>mux</span></strong>
             {reloadRequired && <button type="button" className="drawer-reload" onClick={onReloadApp}
               aria-label={t('app.serverUpdatedReload')} title={t('app.serverUpdatedReload')}>
               <RefreshIcon />
@@ -1159,59 +1293,68 @@ export default function Drawer({
             </button>}
             <button type="button" className="drawer-settings" onClick={onOpenSettings} aria-label={t('app.settings')} title={t('app.settings')}><GearIcon /></button>
           </div>
-          {projectTaskBeta && (
-            <div className="project-root-switch" data-view={rootView} role="group" aria-label={`${t('project.root.projects')} / ${t('project.root.sessions')}`}>
-              <button type="button" aria-pressed={rootView === 'project'} onClick={onSwitchProject}>{t('project.root.projects')}</button>
-              <button type="button" aria-pressed={rootView === 'session'} onClick={onSwitchSession}>{t('project.root.sessions')}</button>
-            </div>
-          )}
-          <div className="drawer-section-heading"><span>{t(rootView === 'project' ? 'project.root.projects' : 'drawer.sessionWindowTitle')}</span>{(rootView === 'session' || projectsReady) && <small>{rootView === 'session' ? bound.length : orderedProjects.length}</small>}</div>
         </div>
         <div ref={drawerScrollRef} className="drawer-scroll">
-        <div ref={drawerScrollContentRef} className="drawer-scroll-content">
-          {rootView === 'project' ? (
-            <>
-              {!projectsReady && !projectError && <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
+        <div ref={drawerScrollContentRef} className="drawer-scroll-content" {...navigation.controls}>
+          {empty && <div className="drawer-empty">{t('drawer.empty')}</div>}
+          {hasProjects && <GroupHeading label={t('project.root.projects')} count={orderedProjects.length}
+            expanded={projectsExpanded} onToggle={() => setProjectsExpanded(value => !value)} />}
+          {boundProjectIds.length > 0 && <>
+              {projectsExpanded && !projectsReady && !projectError && <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
                 {[0, 1].map(row => <div className="session-section-skeleton" key={row} aria-hidden="true"><div className="session-section-skeleton-row"><i /><i /></div><WindowSkeleton /></div>)}
               </div>}
               {projectError && <div className="workspace-load-error" role="alert"><span>{projectError}</span><button type="button" onClick={() => setProjectRetry(value => value + 1)}>{t('common.retry')}</button></div>}
-              {projectsReady && orderedProjects.length === 0 && !projectError && <div className="drawer-empty">{t('project.empty')}</div>}
-              {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
-                {orderedProjects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
-                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<><FolderIcon />
-                    <DrawerInboxDot view={projectInboxViews[project.id]?.view} className="session-inbox-dot"/></>}
-                    current={rootView==='project' && project.id===currentProjectId}
-                    onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
-                    {onSelectProject && <button type="button" className="session-section-new"
-                      aria-current={project.id === currentProjectId && !currentProjectRoleId && !currentProjectTerminalId ? 'page' : undefined}
-                      aria-label={`${project.name} ${t('project.page.open')}`} title={t('project.page.open')}
-                      onClick={event => { event.stopPropagation(); onSelectProject(project); }}><HomeIcon /></button>}
-                    <button type="button" className="session-section-new" aria-label={`${project.name} ${t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}`} title={t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}
-                      onClick={event => { event.stopPropagation(); if(onAddProjectItem)onAddProjectItem(project);else setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
-                    <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
-                      onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
-                  </SectionHeader>
-                  <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
-                    <div className="session-window-list">
-                      {(!projectAgents.states[project.id]?.loaded || !terminals.states[project.id]?.loaded) && !projectAgents.states[project.id]?.roles.length && !terminals.states[project.id]?.snapshots.length && !projectAgents.states[project.id]?.error && !terminals.states[project.id]?.error && <WindowSkeleton />}
-                      {projectAgents.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{projectAgents.states[project.id]?.error}</span>
-                        <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
-                      {terminals.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{terminals.states[project.id]?.error}</span><button type="button" onClick={()=>void terminals.refresh(project.id)}>{t('common.retry')}</button></div>}
-                      {projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]).map(item=><ProjectItemRow key={item.id} item={item}
-                        inboxView={item.kind==='agent'?projectInboxViews[project.id]?.agents[item.id]:projectInboxViews[project.id]?.terminals[item.id]}
-                        current={rootView==='project'&&project.id===currentProjectId&&(item.kind==='agent'?item.id===currentProjectRoleId:item.id===currentProjectTerminalId)} hidden={expandedProjects[project.id]===false}
-                        onSelect={()=>item.kind==='agent'?onSelectProjectAgent(project,item.role):onSelectProjectTerminal?.(project,item.snapshot)}
-                        onManage={()=>item.kind==='agent'?onManageProjectAgent?.(project,item.role,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]):onManageProjectTerminal?.(project,item.snapshot,projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]))} />)}
-                      {projectAgents.states[project.id]?.loaded && terminals.states[project.id]?.loaded && !projectAgents.states[project.id]?.error && !terminals.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length && !terminals.states[project.id]?.snapshots.length
-                        && <div className="session-window-row session-window-empty"><span className="session-window-label">{t('project.noEntries')}</span></div>}
-
+              {hasProjects && projectsExpanded && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
+                {orderedProjects.map(project => {
+                  const expanded = expandedProjects[project.id] !== false;
+                  const agents = projectAgents.states[project.id];
+                  const listings = terminals.states[project.id];
+                  const roles = agents?.roles ?? [];
+                  const snapshots = listings?.snapshots ?? [];
+                  const items = roles.length || snapshots.length ? projectItems(project.id, roles, snapshots) : [];
+                  const itemIds = items.map(item => item.id);
+                  const settled = agents?.loaded && listings?.loaded;
+                  const failed = agents?.error || listings?.error;
+                  return <section key={project.id} data-project-id={project.id} className={`session-section${rootView === 'project' && project.id === currentProjectId ? ' is-current' : ''}`}>
+                    <SectionHeader drag={navigation.bind('projects', project.id, projectIds, reorderProject)} name={project.name} expanded={expanded} icon={<><FolderIcon />
+                      <DrawerInboxDot view={projectInboxViews[project.id]?.view} className="session-inbox-dot"/></>}
+                      current={rootView === 'project' && project.id === currentProjectId && (currentProjectRoleId || currentProjectTerminalId
+                        ? !expanded : !onSelectProject)}
+                      onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
+                      {onAddProjectItem && <button type="button" className="session-section-new drawer-add-item"
+                        aria-label={`${project.name} ${t('project.item.add')}`} title={t('project.item.add')}
+                        onClick={event => { event.stopPropagation(); onAddProjectItem(project); }}><PlusIcon /></button>}
+                      {onSelectProject && <button type="button" className="session-section-new"
+                        aria-current={rootView === 'project' && project.id === currentProjectId && !currentProjectRoleId && !currentProjectTerminalId ? 'page' : undefined}
+                        aria-label={`${project.name} ${t('project.page.open')}`} title={t('project.page.open')}
+                        onClick={event => { event.stopPropagation(); onSelectProject(project); }}><HomeIcon /></button>}
+                      <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
+                        onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
+                    </SectionHeader>
+                    <div {...(!expanded ? {inert:'' as const} : {})} className={`session-section-body${expanded ? ' is-open' : ''}`} aria-hidden={!expanded}>
+                      <div className="session-window-list">
+                        {expanded && !settled && !failed && !items.length && <WindowSkeleton />}
+                        {expanded && menuProjectId !== project.id && memberError(project.id)}
+                        {items.map(item => <ProjectItemRow key={item.id} item={item}
+                          inboxView={item.kind==='agent'?projectInboxViews[project.id]?.agents[item.id]:projectInboxViews[project.id]?.terminals[item.id]}
+                          current={rootView==='project' && project.id===currentProjectId && (item.kind==='agent'?item.id===currentProjectRoleId:item.id===currentProjectTerminalId)}
+                          drag={settled && !failed ? navigation.bind('items:'+project.id, item.id, itemIds, (id, destination) => {
+                            if (!reorderProjectItems(project.id, itemIds, id, destination)) projectToast.warning(t('app.moveFailed'));
+                          }) : {}}
+                          hidden={!expanded}
+                          onSelect={()=>item.kind==='agent'?onSelectProjectAgent(project,item.role):onSelectProjectTerminal?.(project,item.snapshot)}
+                          onManage={()=>item.kind==='agent'?onManageProjectAgent?.(project,item.role,roles,snapshots):onManageProjectTerminal?.(project,item.snapshot,items)} />)}
+                        {expanded && settled && !failed && !items.length &&
+                          <div className="session-window-row session-window-empty"><span className="session-window-label">{t('project.noEntries')}</span></div>}
+                      </div>
                     </div>
-                  </div>
-                </section>)}
+                  </section>;
+                })}
               </div>}
-            </>
-          ) : <>
-          {!sessionsReady && !topologyError && bound.length > 0 && (
+          </>}
+          {hasSessions && <GroupHeading label={t('drawer.standaloneSessions')} count={visibleBound.length}
+            expanded={sessionsExpanded} onToggle={() => setSessionsExpanded(value => !value)} />}
+          {sessionsExpanded && !sessionsReady && !topologyError && bound.length > 0 && (
             <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
               {bound.slice(0, 6).map((name) => <div className="session-section-skeleton" key={name} aria-hidden="true">
                 <div className="session-section-skeleton-row"><i /><i /></div>
@@ -1222,8 +1365,7 @@ export default function Drawer({
           {topologyError && <div className="workspace-load-error" role="alert">
             <span>{topologyError}</span><button type="button" onClick={() => { topologyCache.current.sessionsAt = 0; setRetry((value) => value + 1); }}>{t('common.retry')}</button>
           </div>}
-          {visibleBound.length === 0 && (sessionsReady || bound.length === 0) && <div className="drawer-empty">{t('drawer.empty')}</div>}
-          {sessionsReady && <div className="session-sections" role="tree" aria-label={t('drawer.sessionWindowTitle')}>
+          {hasSessions && sessionsExpanded && <div className="session-sections" role="tree" aria-label={t('drawer.standaloneSessions')}>
           {visibleBound.map((name) => {
             const session = topologyCache.current.sessions[name];
             const menuEntry = sessionDirectory[name] ?? session;
@@ -1231,9 +1373,9 @@ export default function Drawer({
             const label = terminalSessionLabel(identity);
             const canManage = terminalSessionCapabilities(identity).manage;
             const outline = hasCurrentRexTopology(name) ? sessionWindows[name] : undefined;
-            return <section key={name} data-session-name={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
-              <SectionHeader name={label} label={<TerminalSessionName session={identity} />} expanded={expandedSessions.has(name)} current={name === currentSessionName}
-                onToggle={() => toggleSession(name)} icon={<><SessionIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
+            const windowIds = outline?.map(item => item.id) ?? [];
+            const expanded = expandedSessions.has(name);
+            const sessionActions = <>
               {canManage && <button
                 type="button"
                 className="session-section-new"
@@ -1252,8 +1394,16 @@ export default function Drawer({
                 aria-label={`${label} ${t('common.more')}`}
                 title={t('common.more')}
               ><MoreHorizontalIcon /></button>
+            </>;
+            return <section key={name} data-session-name={name}
+              className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
+              <SectionHeader drag={onReorderSession ? navigation.bind('sessions', name, visibleBound, (id, destination) => onReorderSession(visibleBound, id, destination)) : {}} name={label} label={<TerminalSessionName session={identity} />}
+                expanded={expanded} current={name === currentSessionName && (!expanded || !currentWindowKnown)}
+                onToggle={() => toggleSession(name)} icon={<><SessionIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
+                {sessionActions}
               </SectionHeader>
-              <div className={`session-section-body${expandedSessions.has(name) ? ' is-open' : ''}`} aria-hidden={!expandedSessions.has(name)}>
+              <div className={`session-section-body${expanded ? ' is-open' : ''}`} aria-hidden={!expanded}
+                {...(!expanded ? {inert:'' as const} : {})}>
                 <div className="session-window-list">
                   {expandedSessions.has(name) && (session || sessionDirectory[name]) && !outline && !topologyError && <WindowSkeleton />}
                   {(outline || []).map((window) => {
@@ -1277,10 +1427,15 @@ export default function Drawer({
                         <div
                           data-session-name={name}
                           data-window-id={window.id}
+                          title={windowLabel}
+                          {...(session && canManage && onReorderWindow ? navigation.bind(
+                            JSON.stringify(['windows', session.id, session.name, session.epoch, session.logicalId]),
+                            window.id, windowIds, (id, destination) => onReorderWindow(session, windowIds, id, destination)) : {})}
                           role="button"
+                          aria-label={windowLabel}
                           aria-current={windowIsCurrent ? 'page' : undefined}
                           aria-busy={windowIsPending || undefined}
-                          tabIndex={expandedSessions.has(name) ? 0 : -1}
+                          tabIndex={expanded ? 0 : -1}
                           className={`session-window-row ${windowIsCurrent ? 'is-current' : ''}`}
                           onClick={() => {
                             const sessionId = topologyCache.current.ids[name];
@@ -1291,7 +1446,7 @@ export default function Drawer({
                               ...(panes.length ? { panes: [...panes] } : {}) });
                           }}
                           onKeyDown={(event) => {
-                            if (event.key === 'Enter' || event.key === ' ') {
+                            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                               event.preventDefault();
                               const sessionId = topologyCache.current.ids[name];
                               const windows = sessionWindows[name] || [];
@@ -1302,12 +1457,12 @@ export default function Drawer({
                             }
                           }}
                         >
-                          <DrawerInboxDot view={selectedPaneInboxView} className="session-window-inbox-dot"/>
+                          <DrawerInboxDot view={selectedPaneInboxView ?? (desktopNavigation ? paneInboxView : null)} className="session-window-inbox-dot"/>
                           <NavigationMark agent={navigationPaneAgent(panes.find(pane => pane.id === paneTargetId), windowAgents[window.id])} />
                           <span className="session-window-label">{windowLabel}</span>
                           <span className="session-window-actions">
                             {singletonPlaceholder && <span className="session-window-pane-value">{t('pane.unavailable')}</span>}
-                            {window.panes > 1 && <button
+                            {!desktopNavigation && window.panes > 1 && <button
                               type="button"
                               className={`session-window-pane-trigger${panePickerOpen ? ' is-open' : ''}`}
                               ref={(element) => {
@@ -1378,15 +1533,16 @@ export default function Drawer({
           )}
           </div>
           )}
-          </>}
         </div>
         </div>
         </div>
         <div className="drawer-footer drawer-bind-footer">
-          <button type="button" className="drawer-bind" onClick={rootView === 'session' ? onBind : () => { setAddingProject(true); if (projectsReady && !catalogLoading && !projectError) setProjectRetry(value => value + 1); }}>
-            <PlusIcon />
-            <span>{t(rootView === 'session' ? 'drawer.bind' : 'project.add')}</span>
-            <ChevronRightIcon />
+          <button type="button" className="drawer-bind drawer-add-project" onClick={() => {
+            setAddingProject(true);
+            if (projectsReady && !catalogLoading && !projectError) setProjectRetry(value => value + 1);
+          }}><PlusIcon /><span>{t('project.add')}</span></button>
+          <button type="button" className="drawer-bind drawer-add-session" onClick={onBind}>
+            <PlusIcon /><span>{t('drawer.bind')}</span>
           </button>
         </div>
       </div>
@@ -1399,6 +1555,7 @@ export default function Drawer({
       {paneMenuWindow && paneMenuPosition && paneMenuSessionName && <OverlayPortal>
         <div
           ref={paneMenuRef}
+          {...desktopHover}
           className="dd-menu wt-menu drawer-pane-menu"
           role="listbox"
           aria-label={`${terminalWindowLabel(paneMenuWindow)} panes`}
@@ -1444,18 +1601,31 @@ export default function Drawer({
           })}
         </div>
       </OverlayPortal>}
-      <div
+      {!desktop && <div
         className={`drawer-backdrop${open ? ' open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`}
         style={swipeOffset === null ? undefined : { opacity: Math.max(0, Math.min(1, backdropOpacity)) }}
         onClick={open ? onClose : undefined}
         aria-hidden="true"
-      />
+      />}
       {renameTarget && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
-      <ActionSheet className="project-management-dialog" key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
+      <ActionSheet className="project-management-dialog drawer-project-menu" key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
         onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectDeleteError(null); } }}
         actions={menuProject ? [
+          {key:'new-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.create'),disabled:projectDeleteBusy,onClick:()=>{
+            setMenuProjectId(null);
+            if (onCreateProjectAgent) onCreateProjectAgent(menuProject);
+            else setAgentTarget({projectId:menuProject.id,role:null});
+          }},
+          ...(onCreateProjectTerminal ? [{key:'new-terminal',icon:<TerminalMark/>,label:t('project.terminal.new'),disabled:projectDeleteBusy,
+            onClick:()=>{setMenuProjectId(null);onCreateProjectTerminal(menuProject);}}] : []),
+          ...(onAdoptProjectItem ? [
+            {key:'adopt-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.adopt'),disabled:projectDeleteBusy,
+              onClick:()=>{setMenuProjectId(null);onAdoptProjectItem(menuProject,'agent');}},
+            {key:'adopt-terminal',icon:<TerminalMark/>,label:t('project.terminal.adopt'),disabled:projectDeleteBusy,
+              onClick:()=>{setMenuProjectId(null);onAdoptProjectItem(menuProject,'terminal');}},
+          ] : []),
           ...(orderedProjects.length > 1 ? [[
             {key:'move-project-up',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:projectDeleteBusy || menuProjectIndex <= 0,onClick:()=>moveProject(menuProject.id,'up')},
             {key:'move-project-down',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:projectDeleteBusy || menuProjectIndex >= orderedProjects.length-1,onClick:()=>moveProject(menuProject.id,'down')},
@@ -1471,8 +1641,12 @@ export default function Drawer({
         ] : []}>
         {menuProject && <div className="settings-hint sheet-meta">
           <div>{menuProject.rootPath}</div>
-          <div>{t('project.memberCounts', {terminals:terminals.states[menuProject.id]?.loaded&&!terminals.states[menuProject.id]?.error?terminals.states[menuProject.id]!.snapshots.length:'—',count: projectAgents.states[menuProject.id]?.loaded && !projectAgents.states[menuProject.id]?.error ? projectAgents.states[menuProject.id]!.roles.length : '—'})}</div>
+          <div>{t('project.memberCounts', {
+            count: menuRoles?.loaded && !menuRoles.error && !menuRoles.loading ? menuRoles.roles.length : '—',
+            terminals: menuTerminals?.loaded && !menuTerminals.error && !menuTerminals.loading ? menuTerminals.snapshots.length : '—',
+          })}</div>
         </div>}
+        {menuProject && memberError(menuProject.id)}
         {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>
       <ActionSheet
@@ -1505,8 +1679,8 @@ export default function Drawer({
   );
 }
 
-function ProjectItemRow({item,hidden,current,inboxView,onSelect,onManage}:{item:ProjectItem;hidden:boolean;current:boolean;inboxView:InboxView|null|undefined;onSelect:()=>void;onManage:()=>void}) {
-  return <div data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
+function ProjectItemRow({drag,item,hidden,current,inboxView,onSelect,onManage}:{drag:RowDrag;item:ProjectItem;hidden:boolean;current:boolean;inboxView:InboxView|null|undefined;onSelect:()=>void;onManage:()=>void}) {
+  return <div {...drag} title={item.name} data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
     <DrawerInboxDot view={inboxView} className="session-window-inbox-dot"/>
     <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<TerminalMark/>}</><span className="session-window-label">{item.name}</span>

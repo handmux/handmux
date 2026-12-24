@@ -6,16 +6,18 @@ import { copyText } from '../clipboard.js';
 import { parseGitDiff, type GitChange, type GitDiffResponse } from '../gitContracts.js';
 import { SourceSizeNotice } from './SourceSizeNotice.js';
 import { codeLanguage, MAX_HIGHLIGHT_CHARS, useCodeHighlighter } from '../codeHighlight.js';
-import { numberHunk, parseDiff, type GitDiffHunk } from '../gitDiff.js';
+import { numberHunk, pairDiffLines, parseDiff, type GitDiffHunk } from '../gitDiff.js';
 import { gitWatch } from '../gitReview.js';
 import { useLongPress } from '../hooks/useLongPress.js';
 import { usePollingLoop } from '../hooks/usePollingLoop.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
+import { useToolWide } from '../layout/toolWorkspace.js';
+import { toolLabel } from './desktopToolLabels.js';
 import { DOC_FONT_SIZES, getDiffFontIndex, setDiffFontIndex } from '../storage.js';
 import { ReaderWrapButton, useReaderWrap } from './ReaderWrap.js';
 import ActionSheet, { type ActionSheetAction } from './ActionSheet.js';
-import { CheckIcon, RefreshIcon, CopyIcon, ChevronRightIcon, FileTextIcon, MoreHorizontalIcon } from './icons.js';
+import { ListFilterIcon, SplitHIcon, CheckIcon, RefreshIcon, CopyIcon, ChevronRightIcon, FileTextIcon, MoreHorizontalIcon } from './icons.js';
 import './GitReader.css';
 
 const DocView = lazy(() => import('./DocView.js'));
@@ -30,6 +32,9 @@ export interface GitEntry extends GitChange {
 }
 
 interface GitReaderProps {
+  docked?: boolean;
+  desktop?: boolean;
+  visible?: boolean;
   repo: string;
   entries: GitEntry[];
   index: number;
@@ -38,11 +43,55 @@ interface GitReaderProps {
   onIndex: (n: number) => void;
 }
 
+function useReviewPreference(key: string) {
+  const [value, setValue] = useState(() => {
+    try { return localStorage.getItem(key); } catch { return null; }
+  });
+  return [value, (enabled: boolean) => {
+    const next = enabled ? '1' : '0';
+    setValue(next);
+    try { localStorage.setItem(key, next); } catch { /* Session-only preference. */ }
+  }] as const;
+}
+
 export function GitReader(props: GitReaderProps) {
   const entry = props.entries[props.index];
+  const panel = useRef<HTMLDivElement>(null);
+  const desktop = !!props.desktop;
+  const wide = useToolWide(panel, desktop && props.visible !== false && !!entry, 700);
+  const [list, setList] = useReviewPreference('hm.git.review.files');
   if (!entry) return <div className="git-empty">{t('git.reader.missing')}</div>;
-  // A new file or side starts at the top, never showing the previous response while loading.
-  return <DiffPage key={JSON.stringify([props.repo, props.index, entry])} {...props} entry={entry} />;
+  const canList = desktop && wide && props.entries.length > 1;
+  const showList = canList && list !== '0';
+  const listToggle = canList && <button type="button" className="doc-zoom-btn doc-zoom-icon git-review-toggle"
+    title={toolLabel('files')} aria-label={toolLabel('files')} aria-expanded={showList}
+    onClick={() => setList(!showList)}><ListFilterIcon /></button>;
+  return <div className="git-review" ref={panel}>
+    {showList && <ReviewFiles {...props} />}
+    <div className="git-review-page">
+      {/* Only the snapshot remounts when selecting a different file. */}
+      <DiffPage key={JSON.stringify([props.repo, props.index, entry])} {...props} entry={entry} listToggle={listToggle} />
+    </div>
+  </div>;
+}
+
+function ReviewFiles({entries, index, onIndex}: GitReaderProps) {
+  const active = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { active.current?.scrollIntoView?.({block:'nearest'}); }, [index]);
+  return <nav className="git-review-files" aria-label={toolLabel('files')}>
+    {entries.map((file, i) => {
+      const status = file.unstaged ? file.y : file.x.trim() || file.y;
+      const scope = file.staged ? t('git.staged') : file.unstaged ? t('git.unstaged') : '';
+      const slash = file.path.lastIndexOf('/');
+      return <button type="button" key={i} ref={i === index ? active : null}
+        title={file.path} aria-current={i === index ? 'true' : undefined} onClick={() => onIndex(i)}>
+        <span className={'git-badge git-badge-' + (status === '?' ? 'q' : status.toLowerCase())}>{status}</span>
+        <span><strong>{file.path.slice(slash+1)}</strong>
+          <small>{[file.path.slice(0, slash+1), scope].filter(Boolean).join(' · ')}</small>
+        </span>
+      </button>;
+    })}
+  </nav>;
 }
 
 type Snapshot = GitDiffResponse & { hunks: GitDiffHunk[] };
@@ -79,7 +128,7 @@ function location(entry: GitEntry, line: ReviewLine) {
   return linePath(entry, line) + lineSuffix(line);
 }
 
-function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }: GitReaderProps & {entry: GitEntry}) {
+function DiffPage({ desktop = false, listToggle, docked = false, visible = true, repo, entry, entries, index, onIndex, onChanged, titleHost }: GitReaderProps & {entry: GitEntry; listToggle: React.ReactNode}) {
   const [data, setData] = useState<Snapshot | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const showMore = useCallback(() => setLimit(n => n + PAGE_SIZE), []);
@@ -94,16 +143,21 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
   const [manual, setManual] = useState<string>();
   const content = useRef<HTMLDivElement>(null);
   const wordWrap = useReaderWrap(content);
+  const canChoose = useToolWide(content, desktop && visible, 460);
+  const autoSplit = useToolWide(content, desktop && visible, 700);
+  const [preference, setSplit] = useReviewPreference('hm.git.review.split');
+  const split = desktop && canChoose && (preference === null ? autoSplit : preference === '1');
   const anchor = useRef<number | null>(null);
   const latest = useRef({ onChanged, limit });
   latest.current = { onChanged, limit };
   // GitReader remounts this page for every different request. A parent re-render
   // with an equivalent entry must not replace a snapshot already being reviewed.
   const request = useRef(entry).current;
-  useBackButton(menu, () => setMenu(false));
-  useBackButton(current, () => setCurrent(false));
+  useEffect(() => { if (!visible) setMenu(false); }, [visible]);
+  useBackButton(visible && menu, () => setMenu(false));
+  useBackButton(visible && !docked && current, () => setCurrent(false));
   useEffect(() => {
-    if (!loading) return;
+    if (!visible || !loading) return;
     let active = true;
     gitDiff(repo, request).then(parseGitDiff).then(out => {
       if (!active) return;
@@ -126,7 +180,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
       if (active) { setFailed(true); setLoading(false); }
     });
     return () => { active = false; };
-  }, [repo, request, loading, data]);
+  }, [visible, repo, request, loading, data]);
   useLayoutEffect(() => {
     const view = content.current;
     const top = anchor.current;
@@ -137,7 +191,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
     }
   }, [data]);
   usePollingLoop({
-    enabled: !!data?.stamp && !entry.commit && !entry.head && !entry.base && !changed && !current,
+    enabled: visible && !!data?.stamp && !entry.commit && !entry.head && !entry.base && !changed && !current,
     intervalMs: 15000,
     fetch: () => gitWatch(repo, entry.path),
     apply: stamp => { if (stamp !== data?.stamp) setChanged(true); },
@@ -196,6 +250,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
       {partial && <span className="git-reader-side">{t(entry.staged ? 'git.staged' : 'git.unstaged')}</span>}
     </>, titleHost)}
     <div className="doc-toolbar git-reader-toolbar" role="group" aria-label={t('git.diff')}>
+      {listToggle}
       {entries.length > 1 && <>
         <button className="doc-zoom-btn doc-zoom-icon git-reader-prev" disabled={index === 0}
           aria-label={t('git.reader.prev')} onClick={() => onIndex(index - 1)}><ChevronRightIcon /></button>
@@ -208,6 +263,9 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
         <button className="doc-zoom-btn" aria-label={t('git.fontLarger')} disabled={font >= DOC_FONT_SIZES.length - 1}
           onClick={() => zoom(1)}>A+</button>
       </div>
+      {desktop && canChoose && <button type="button" className="doc-zoom-btn doc-zoom-icon git-review-mode"
+        title={toolLabel('split')} aria-label={toolLabel('split')} aria-pressed={split}
+        onClick={() => setSplit(!split)}><SplitHIcon /></button>}
       <ReaderWrapButton enabled={wordWrap} />
       {position ? <button className="doc-zoom-btn doc-zoom-icon git-reader-copy" onClick={position.onClick}
         aria-label={t(copied === 'position' ? 'common.copied' : 'git.reader.position')}>{position.icon}</button>
@@ -221,12 +279,12 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
         <div>{t('git.reader.error')}</div>
         <button className="fontbtn" onClick={retry}>{t('common.retry')}</button>
       </div> : !data ? <div className="git-loading">{t('common.loading')}</div> :
-        <DiffContent data={data} entry={request} selected={selected} pickLine={pickLine} limit={limit} showMore={showMore} />}
+        <DiffContent split={split} data={data} entry={request} selected={selected} pickLine={pickLine} limit={limit} showMore={showMore} />}
     </div>
     {changed && <button className="git-reader-refresh" onClick={retry} disabled={loading}>
       <RefreshIcon />{t(loading ? 'common.loading' : failed ? 'git.reader.retry' : 'git.reader.refresh')}
     </button>}
-    <ActionSheet open={menu} title={t('git.diff')} actions={actions} onClose={() => setMenu(false)}>
+    <ActionSheet open={visible && menu} title={t('git.diff')} actions={actions} onClose={() => setMenu(false)}>
       {manual ? <>
         <textarea className="git-reader-manual" readOnly value={manual} aria-label={t('git.reader.manual')}
           onFocus={event => event.currentTarget.select()} />
@@ -234,11 +292,11 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
       </> : <div className="git-reader-path">{selected ? location(entry, selected) : entry.path}</div>}
       {!selected && !manual && !!data?.hunks.length && <div className="git-notice">{t('git.reader.hint')}</div>}
     </ActionSheet>
-    {current && <CurrentFile path={repo.replace(/\/$/, '') + '/' + entry.path} onClose={() => setCurrent(false)} />}
+    {current && <CurrentFile docked={docked} visible={visible} path={repo.replace(/\/$/, '') + '/' + entry.path} onClose={() => setCurrent(false)} />}
   </>;
 }
 
-function CurrentFile({ path, onClose }: {path: string; onClose: () => void}) {
+function CurrentFile({ docked, visible, path, onClose }: {docked: boolean; visible: boolean; path: string; onClose: () => void}) {
   const [content, setContent] = useState<string>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -258,14 +316,14 @@ function CurrentFile({ path, onClose }: {path: string; onClose: () => void}) {
   }, [path]);
   const loading = <div className="git-loading">{t('common.loading')}</div>;
   // Always show literal source, even for HTML. Keep the diff mounted behind it for Back.
-  return <div className="file-sheet open git-reader-current" role="dialog" aria-label={t('git.reader.open')} aria-modal="true">
+  return <div className="file-sheet open git-reader-current" role={docked ? 'region' : 'dialog'} aria-label={t('git.reader.open')} aria-modal={docked ? undefined : true}>
     <div className="git-reader-head">
       <button className="git-back" aria-label={t('common.back')} onClick={onClose}><ChevronRightIcon /></button>
       <span>{path.split('/').pop()}</span>
     </div>
     {error ? <div className="git-empty">{t(error)}</div> : content == null ? loading :
       <Suspense fallback={loading}>
-        <DocView type="text" name={path.split('/').pop() ?? path} path={path} content={content} />
+        <DocView overlayActive={visible} type="text" name={path.split('/').pop() ?? path} path={path} content={content} />
       </Suspense>}
   </div>;
 }
@@ -283,7 +341,8 @@ const Source = memo(function Source({ highlight, text }: {
 
 // Limit the DOM even when a small byte count represents tens of thousands of very short lines.
 const PAGE_SIZE = 500;
-const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, limit, showMore}: {
+const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, limit, showMore, split}: {
+  split: boolean;
   limit: number;
   showMore: () => void;
   data: Snapshot;
@@ -303,6 +362,21 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
   const oldMode = /^old mode (\d+)$/m.exec(data.diff)?.[1];
   const newMode = /^new mode (\d+)$/m.exec(data.diff)?.[1];
   const renamed = entry.oldPath && entry.oldPath !== entry.path;
+  function cell(line: ReviewLine | null, j: number, side?: 'left' | 'right') {
+    if (!line) return <div key={j} aria-hidden="true" className="git-diff-spacer" />;
+    const active = selected?.before === line.before && selected.after === line.after;
+    return <div key={j} className={'git-diff-line git-diff-' + line.type + (active ? ' selected' : '')}
+      {...press} onPointerDown={event => { pressed.current = line; press.onPointerDown(event); }}
+      onContextMenu={event => { event.preventDefault(); press.onPointerCancel(); pickLine(line, true); }}>
+      <button className="git-reader-gutter" aria-pressed={active} aria-label={location(entry, line)}
+        onClick={event => { press.onClick(event); if (!event.defaultPrevented) pickLine(line, false); }}>
+         {side !== 'right' && <span aria-hidden="true" className="git-line-no">{line.before}</span>}
+        {side !== 'left' && <span aria-hidden="true" className="git-line-no">{line.after}</span>}
+      </button>
+      <span aria-hidden="true" className="git-line-mark">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
+      <Source highlight={line.type === 'del' && entry.oldPath ? previous : highlight} text={line.text} />
+    </div>;
+  }
   let remaining = limit;
   return <>
     {hunks.length > 0 && !colorize && !data.truncated && codeLanguage(entry.path) && <SourceSizeNotice diff />}
@@ -313,7 +387,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
       <div className="git-empty">{t('git.reader.' + data.kind)}</div>}
     {!data.kind && !hunks.length && !renamed && !oldMode &&
       <div className="git-empty">{t(entry.untracked ? 'git.reader.missing' : 'git.noDiff')}</div>}
-    {hunks.length > 0 && <div className="git-diff"><div className="git-diff-lines">
+    {hunks.length > 0 && <div className="git-diff" data-split={split}><div className="git-diff-lines">
       {hunks.map((hunk, i) => {
         const count = remaining;
         remaining -= hunk.lines.length;
@@ -323,20 +397,11 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
         const wide = lines.some(line => (line.before ?? 0) >= 10000 || (line.after ?? 0) >= 10000);
         return <div key={i} className={wide ? 'git-reader-wide' : undefined}>
           {!entry.untracked && (context || i > 0) && <div className="git-diff-line git-diff-hunk">{context || '…'}</div>}
-          {lines.map((line, j) => {
-            const active = selected?.before === line.before && selected.after === line.after;
-            return <div key={j} className={'git-diff-line git-diff-' + line.type + (active ? ' selected' : '')}
-              {...press} onPointerDown={event => { pressed.current = line; press.onPointerDown(event); }}
-              onContextMenu={event => { event.preventDefault(); press.onPointerCancel(); pickLine(line, true); }}>
-              <button className="git-reader-gutter" aria-pressed={active} aria-label={location(entry, line)}
-                onClick={event => { press.onClick(event); if (!event.defaultPrevented) pickLine(line, false); }}>
-                <span aria-hidden="true" className="git-line-no">{line.before}</span>
-                <span aria-hidden="true" className="git-line-no">{line.after}</span>
-              </button>
-              <span aria-hidden="true" className="git-line-mark">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
-              <Source highlight={line.type === 'del' && entry.oldPath ? previous : highlight} text={line.text} />
-            </div>;
-          })}
+          {split ? pairDiffLines(lines).map(({left, right}, j) =>
+            <div className="git-diff-pair" key={j}>
+              {cell(left, 0, 'left')}
+              {cell(right, 1, 'right')}
+            </div>) : lines.map((line, j) => cell(line, j))}
         </div>;
       })}
     </div></div>}

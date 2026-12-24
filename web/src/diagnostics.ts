@@ -110,7 +110,8 @@ export function collectDiagnostics() {
       return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 ? width + ' × ' + height : '—';
     }, '—'),
     standalone: probe(() => (navigator as Navigator & { standalone?: boolean }).standalone === true
-      || window.matchMedia('(display-mode: standalone)').matches, false),
+      || window.matchMedia('(display-mode: standalone)').matches
+      || window.matchMedia('(display-mode: window-controls-overlay)').matches, false),
     secure: probe(() => window.isSecureContext === true, false),
     uuid: checkUUID(),
     websocket: probe(() => typeof window.WebSocket === 'function', false),

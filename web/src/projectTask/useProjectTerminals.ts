@@ -1,3 +1,4 @@
+import {projectListReads, useProjectListDemand} from './projectListReads.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribeProjectAgents } from './useProjectAgents.js';
 import { listProjectTerminals } from './api.js';
@@ -47,6 +48,8 @@ interface State {
 }
 const empty = (): State => ({snapshots: [], loaded: false, initialReadSettled: false, loading: false, error: null});
 
+const displayLists = projectListReads(id => listProjectTerminals(id));
+
 export function useProjectTerminals(projectIds: readonly string[], active: boolean) {
   const [states, setStates] = useState<Record<string, State>>({});
   const archived = useRef(new Set<string>());
@@ -64,6 +67,7 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
   useEffect(() => subscribeProjectAgents(change => {
     if (change.kind !== 'projectRemoved') return;
     const {projectId} = change;
+    displayLists.invalidate(projectId);
     archived.current.add(projectId);
     pending.current.delete(projectId);
     metadata.current.delete(projectId);
@@ -77,6 +81,7 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
 
   const apply = useCallback((change: ProjectTerminalChange) => {
     if (change.kind === 'removed') {
+      displayLists.invalidate(change.projectId);
       removed.current.add(change.terminalId);
       metadata.current.get(change.projectId)?.delete(change.terminalId);
       pending.current.get(change.projectId)?.delete(change.terminalId);
@@ -91,6 +96,7 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
     }
     const terminal = change.kind === 'saved' ? change.snapshot.terminal : change.terminal;
     const {id, projectId} = terminal;
+    displayLists.invalidate(projectId);
     if (archived.current.has(projectId) || removed.current.has(id)) return;
     const project = metadata.current.get(projectId) ?? new Map<string, ProjectTerminal>();
     const known = project.get(id);
@@ -118,14 +124,16 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
 
   useEffect(() => subscribeProjectTerminals(apply), [apply]);
 
-  const refresh = useCallback(async (projectId: string) => {
+  const read = useCallback(async (projectId: string, display: boolean) => {
     if (archived.current.has(projectId)) return;
     const saved = new Map<string, ProjectTerminalSnapshot>();
     pending.current.set(projectId, saved);
     const current = () => mounted.current && pending.current.get(projectId) === saved;
     setStates(rows => ({...rows, [projectId]: {...rows[projectId] ?? empty(), loading: true, error: null}}));
     try {
-      const snapshots = await listProjectTerminals(projectId);
+      const snapshots = display
+        ? await displayLists.read(projectId, pending)
+        : await listProjectTerminals(projectId);
       if (!current()) return;
       const items = new Map(snapshots.filter(row => !removed.current.has(row.terminal.id))
         .map(row => [row.terminal.id, row]));
@@ -162,15 +170,16 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
     }
   }, []);
 
-  const key = JSON.stringify(projectIds);
-  useEffect(() => {
-    if (!active) return;
-    const ids = JSON.parse(key) as string[];
-    for (const id of ids) void refresh(id);
-    return () => {
-      for (const id of ids) pending.current.delete(id);
-    };
-  }, [key, active, refresh]);
+  const refresh = useCallback((id: string) => {
+    displayLists.invalidate(id);
+    return read(id, false);
+  }, [read]);
+  const load = useCallback((id: string) => read(id, true), [read]);
+  const release = useCallback((id: string) => {
+    pending.current.delete(id);
+    displayLists.release(id, pending);
+  }, []);
+  useProjectListDemand(projectIds, active, load, release);
 
   return {states, refresh, record: recordProjectTerminal, recordMetadata: recordProjectTerminalMetadata, remove: removeProjectTerminal, isRemoved};
 }

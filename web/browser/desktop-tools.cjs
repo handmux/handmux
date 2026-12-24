@@ -1,0 +1,95 @@
+// Run from web/ with node browser/desktop-tools.cjs. No host or network needed.
+const assert = require('node:assert/strict');
+const {build} = require('esbuild');
+const {chromium, webkit} = require('playwright');
+
+async function check(engine, files) {
+  const browser = await engine.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:320,height:380}});
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('https://fixture.test/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/') return route.fulfill({
+        contentType:'text/html',
+        body:'<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/stdin.css"><main></main><script type="module" src="/stdin.js"></script>',
+      });
+      if (path === '/api/git/diff') return route.fulfill({json:{
+        diff:'diff --git a/example b/example\n@@ -1,3 +1,2 @@\n-'+'long '.repeat(35)+'\n-deleted\n+added\n tail\n',truncated:false,
+      }});
+      const file = files.find(f => f.path.endsWith(path));
+      return file ? route.fulfill({contentType:path.endsWith('.css') ? 'text/css' : 'text/javascript', body:Buffer.from(file.contents)}) : route.abort();
+    });
+    await page.addInitScript(() => {
+      localStorage.setItem('tw_lang','zh');
+      Object.defineProperty(window, 'speechSynthesis', {value:{
+        speak() {}, cancel() {}, pause() {}, resume() {}, getVoices:()=>[], addEventListener() {}, removeEventListener() {},
+      }});
+      window.SpeechSynthesisUtterance = class {};
+    });
+    await page.goto('https://fixture.test/');
+    await page.locator('.browser-consent-enable').click();
+    await page.locator('.doc-player button').first().click();
+    await page.locator('.doc-player button').last().click();
+    for (const width of [320,375,390]) {
+      await page.setViewportSize({width,height:380});
+      const overflow = await page.locator('.doc-toolbar').evaluate(el=>el.scrollWidth - el.clientWidth);
+      assert.ok(overflow <= 1, engine.name() + ' toolbar overflow ' + overflow + ' @' + width);
+    }
+    await page.setViewportSize({width:320,height:460});
+    await page.addStyleTag({content:'.doc-toolbar button { font-size: 28px !important; }'});
+    await page.locator('.doc-info > button').click();
+    await page.locator('.doc-info-download').waitFor();
+    await page.setViewportSize({width:1024,height:650});
+    await page.evaluate(()=>window.picture());
+    const picture = page.locator('.doc-image-wrap');
+    await picture.waitFor();
+    assert.ok((await picture.boundingBox()).height > 500);
+    await page.evaluate(()=>window.review());
+    await page.locator('.git-diff-pair').first().waitFor();
+    const rows = await page.locator('.git-diff-pair').evaluateAll(nodes=>nodes.map(node=>
+      [...node.children].map(el => {const box = el.getBoundingClientRect();return [box.x,box.y,box.height];})));
+    assert.equal(rows.length,3);
+    for (const [left,right] of rows) {
+      assert.equal(left[1],right[1]);
+      assert.equal(left[2],right[2]);
+      assert.equal(rows[0][1][0],right[0]);
+    }
+    await page.setViewportSize({width:420,height:650});
+    await page.locator('.git-review-files').waitFor({state:'detached'});
+    await page.locator('.git-diff-pair').first().waitFor({state:'detached'});
+    assert.deepEqual(errors,[]);
+    console.log(engine.name(),'passed');
+  } finally { await browser.close(); }
+}
+
+async function main() {
+  const {outputFiles} = await build({
+    stdin:{loader:'tsx',resolveDir:process.cwd(),contents:`
+      import {createRoot} from 'react-dom/client';
+      import './src/styles.css';
+      import './src/components/desktopToolContents.css';
+      import BrowserSheet from './src/components/BrowserSheet.tsx';
+      import DocView from './src/components/DocView.tsx';
+      import {GitReader} from './src/components/GitReader.tsx';
+      const root = createRoot(document.querySelector('main'));
+      const doc = () => root.render(<div className="file-sheet open"><div className="file-body">
+        <DocView type="markdown" name="a.md" path="/a.md" content={'# A\\n## B\\n## C\\nExample'} onEdit={()=>{}} />
+      </div></div>);
+      window.picture = () => root.render(<div className="file-sheet open"><div className="file-body">
+        <DocView type="image" name="a.svg" path="/a.svg" content="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='1700'/%3E" />
+      </div></div>);
+      window.review = () => root.render(<div className="file-sheet open git-sheet"><div className="git-body">
+        <GitReader desktop docked entries={[{path:'example',x:'M',y:' '},{path:'b',x:'M',y:' '}]} repo="/tmp/demo" index={0} onIndex={()=>{}} />
+      </div></div>);
+      root.render(<BrowserSheet browser={{open:false,accessEnabled:false,tabs:[],history:[],consentOpen:true,enableAccess:doc}}
+        staticPreview={{tabs:[]}} />);
+    `}, external:['/icons/*.svg','/fonts/*'],loader:{'.svg':'text','.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl'},
+    bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
+    format:'esm',splitting:true,outdir:'dist',
+  });
+  for (const engine of [chromium,webkit]) await check(engine,outputFiles);
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

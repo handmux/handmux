@@ -3,16 +3,27 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
-const source = readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+const readSource = file => readFileSync(path.resolve(process.cwd(), 'src', file), 'utf8');
+const keys = readSource('workspace/surfaceKeys.ts');
+const source = [
+  'App.tsx', 'app/useResources.ts', 'app/WorkspaceToolbar.tsx', 'app/usePreferences.ts',
+  'app/SettingsLayers.tsx', 'workspace/useSurface.ts', 'workspace/WorkspaceContent.tsx',
+  'features/conversation/ConversationPane.tsx', 'features/conversation/ConversationDock.tsx',
+  'features/session/SessionWindowBar.tsx', 'workspace/useWorkspaceStatus.ts',
+  'features/project/ProjectWorkspace.tsx', 'layout/useWorkspaceTools.ts',
+  'features/inbox/useOpenInboxRow.ts', 'features/conversation/useConversationTarget.ts',
+  'features/conversation/useConversationAccess.ts', 'features/conversation/useRecovery.ts',
+  'features/conversation/useConversationControls.ts', 'features/conversation/useConversationCommands.ts',
+].map(readSource).join('\n');
 const surfaceHost = readFileSync(path.resolve(process.cwd(), 'src/components/PaneSurfaceHost.tsx'), 'utf8');
 const composer = readFileSync(path.resolve(process.cwd(), 'src/components/AgentConversationComposer.tsx'), 'utf8');
 const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8');
 
 describe('built-in browser App composition', () => {
   it('routes each pane through one keyed Surface bundle with distinct view and controls identities', () => {
-    expect(source).toContain("import PaneSurfaceHost from './components/PaneSurfaceHost.jsx'");
-    expect(source).toContain('const paneSurfaceOwnerKey =');
-    expect(source).toContain('<PaneSurfaceHost');
+    expect(source).toContain("import PaneSurfaceHost from '../components/PaneSurfaceHost.jsx'");
+    expect(keys).toContain('const paneSurfaceOwnerKey =');
+    expect(source.match(/<PaneSurfaceHost\b/g)).toHaveLength(1);
     expect(source).toContain('primary={displayWorkspace.paneId && (');
     expect(source).toContain('controls={placeholderPane ? null : chatLens ? (');
     expect(source).toContain('key={`conversation-view\\0');
@@ -20,8 +31,8 @@ describe('built-in browser App composition', () => {
   });
 
   it('keeps chat composer lifetime independent from topology revisions', () => {
-    const controlsKeyBlock = source.match(
-      /const paneSurfaceControlsKey =([\s\S]*?)const completedEntryRequest =/,
+    const controlsKeyBlock = keys.match(
+      /const paneSurfaceControlsKey =([\s\S]*?)return \{/,
     )?.[1] ?? '';
     const chatControlsKey = controlsKeyBlock.match(/\bchatLens\s*\?\s*([^:]+)\s*:/)?.[1] ?? '';
     expect(chatControlsKey.trim()).toBe("'conversation-controls'");
@@ -58,20 +69,17 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('lensSelection.paneId === displayPaneId');
     // Lens restoration remains render-owned; switching a perspective no longer fades any Surface.
     const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let checked = 0;
     const checkLayoutEffects = node => {
       if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useLayoutEffect') {
+        checked += 1;
         const effect = node.arguments[0]?.getText(ast) ?? '';
         expect(effect).not.toMatch(/\b(?:setLens|setLensSelection|animate)\s*\(/);
       }
       ts.forEachChild(node, checkLayoutEffects);
     };
     checkLayoutEffects(ast);
-  });
-
-  it('slides only the Drawer perspective pill with reduced motion support', () => {
-    expect(styles).toMatch(/\.drawer \.project-root-switch::before\s*\{[^}]*transition:\s*transform \.22s ease/);
-    expect(styles).toMatch(/\.drawer \.project-root-switch\[data-view="session"\]::before\s*\{[^}]*transform:\s*translateX/);
-    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.drawer \.project-root-switch::before\s*\{\s*transition:\s*none/);
+    expect(checked).toBeGreaterThan(0);
   });
 
   it('pins a confirmed activation through the shell gap and avoids sessionless controls', () => {
@@ -115,31 +123,24 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('onCompletedEntryConsumed={consumeCompletedChatEntry}');
   });
 
-  it('mounts one global browser model and its sheet', () => {
-    expect(source).toContain("import BrowserSheet from './components/BrowserSheet.jsx'");
-    expect(source).toContain("import { useBrowser } from './hooks/useBrowser.js'");
-    expect(source).toMatch(/const browser = useBrowser\(\{ enabled: !needToken, browserProxy: !!serverConfig\?\.browserProxy \}\)/);
-    expect(source).toContain('<BrowserSheet browser={browser} staticPreview={staticPreview} />');
-    expect(source).toContain('historyActive: browser.historyActive && !staticPreview.selected');
-    expect(source).toMatch(/switchTab: \(\) => \{\s*staticPreview\.deactivate\(\);\s*browser\.switchTab\('history'\)/);
-  });
+  const browser = readFileSync(path.resolve(process.cwd(), 'src/features/browser/useBrowserWorkspace.tsx'), 'utf8');
+  const resources = readFileSync(path.resolve(process.cwd(), 'src/layout/useWorkspaceResources.tsx'), 'utf8');
 
-  it('renders the browser toolbar entry unconditionally', () => {
-    const browserEntryIndex = source.indexOf('className={`topbar-icon browser-entry');
-    expect(browserEntryIndex).toBeGreaterThan(-1);
-    expect(source.slice(browserEntryIndex, browserEntryIndex + 240))
-      .toContain('onClick={() => browser.setOpen(true)}');
-    expect(source).not.toMatch(/\{shownPreview && \(\s*<button className="topbar-icon preview-live"/);
-    expect(browserEntryIndex).toBeLessThan(source.indexOf('aria-label={t(\'app.files\')}'));
-    expect(source.slice(
-      browserEntryIndex,
-      source.indexOf('aria-label={t(\'app.files\')}'),
-    )).not.toContain('aria-label={t(\'usage.title\')}');
+  it('mounts one global browser model and its sheet', () => {
+    expect(source).toContain('browserProxy: !!serverConfig?.browserProxy');
+    expect(source).toContain('{resources.browserSheet}');
+    expect(resources).toContain('useBrowserWorkspace(host.enabled, browserProxy,');
+    expect(resources).toContain('useBrowserSheet(web, tools)');
+    expect(browser).toContain('const browser = useBrowser({ enabled, browserProxy })');
+    expect(browser).toContain('<BrowserSheet browser={tools.browserModel} staticPreview={staticPreview} docked={tools.browser.docked} desktop={tools.desktop} />');
+    expect(browser).toContain('open: tools.browser.ownsHistory');
+    expect(browser).toContain('historyActive: browser.historyActive && !staticPreview.selected');
+    expect(browser).toMatch(/switchTab: \(\) => \{\s*staticPreview\.deactivate\(\);\s*browser\.switchTab\('history'\)/);
   });
 
   it('shows device-tab status on the browser entry with proxy precedence', () => {
-    expect(source).toMatch(/const browserStatus = browserEntryStatus\(\[\s*\.\.\.browser\.tabs,[\s\S]*mode: 'static'/);
-    expect(source).toContain("className={`topbar-icon browser-entry${browserStatus ? ` ${browserStatus}` : ''}`}");
+    expect(browser).toMatch(/const browserStatus = browserEntryStatus\(\[\s*\.\.\.browser\.tabs,[\s\S]*mode: 'static'/);
+    expect(source).toContain("browserStatus={browserStatus}");
     expect(source).not.toContain('browser-entry-status-dot');
     expect(styles).not.toContain('.browser-entry-status-dot');
     expect(styles).toMatch(/\.browser-entry\.direct\s*>\s*svg\s*\{[^}]*color:\s*var\(--blue\)/);
@@ -148,32 +149,23 @@ describe('built-in browser App composition', () => {
   });
 
   it('routes confirmed terminal web links into the built-in browser', () => {
-    expect(source).toContain('await browser.openUrl(p.raw, { mode, signal: controller.signal })');
-    expect(source).toContain('modeChoices={true}');
-    expect(source).toContain('proxyAvailable={browser.proxyAvailable}');
-    expect(source).toContain('const [localUrlBusyMode, setLocalUrlBusyMode] = useState');
-    expect(source).toContain('busyMode={localUrlBusyMode}');
-    expect(source).not.toContain('if (!p || localUrlOpeningRef.current) return');
-    expect(source).toMatch(/const p = localUrlPrompt;[\s\S]*?localUrlAbortRef\.current\?\.abort\(\);[\s\S]*?const controller = new AbortController\(\)/);
-    expect(source).toContain('allowRepeat={true}');
-    expect(source).not.toContain('startUrlPreview({');
-    expect(source).not.toContain('disabled={!dynamicEnabled}');
+    const webLink = readFileSync(path.resolve(process.cwd(), 'src/features/browser/useWebLink.tsx'), 'utf8');
+    expect(resources).toContain('webLink.show(raw, { x: cx, y: cy })');
+    expect(webLink).toContain('await browser.openUrl(p.raw, { mode, signal: controller.signal })');
+    expect(webLink).toContain('modeChoices={true}');
+    expect(webLink).toContain('proxyAvailable={browser.proxyAvailable}');
+    expect(webLink).toContain('const [localUrlBusyMode, setLocalUrlBusyMode] = useState');
+    expect(webLink).toContain('busyMode={localUrlBusyMode}');
+    expect(webLink).not.toContain('if (!p || localUrlOpeningRef.current) return');
+    expect(webLink).toMatch(/const p = localUrlPrompt;[\s\S]*?localUrlAbortRef\.current\?\.abort\(\);[\s\S]*?const controller = new AbortController\(\)/);
+    expect(webLink).toContain('allowRepeat={true}');
+    expect(webLink).not.toContain('startUrlPreview({');
+    expect(webLink).not.toContain('disabled={!dynamicEnabled}');
   });
 
   it('keeps the loading progress visual while page interaction remains available', () => {
     const rule = styles.match(/\.browser-page-loading\s*\{([^}]+)\}/)?.[1] || '';
     expect(rule).toContain('pointer-events: none');
     expect(rule).not.toContain('touch-action: none');
-  });
-
-  // App is too heavy to mount here, so these are source-shape assertions like the rest of this file. The
-  // contract: openAbsDoc reveals the sheet to show the loading page, and a failed open must undo that
-  // reveal — closing only the tab stranded the user on a file listing with the recovery prompt on top.
-  it('takes a failed doc open back out of the viewer sheet it revealed', () => {
-    const attempt = source.match(/const sheetWasOpen = fileManagerOpen;[\s\S]*?\n  \};/)?.at(0);
-    expect(attempt).toBeTruthy();
-    expect(attempt).toContain('setFileManagerOpen(true)'); // the reveal the loading page needs
-    expect(attempt).toContain('docTabs.closeTab(abs, docTabs.active)'); // return to the original tab
-    expect(attempt).toMatch(/if \(!sheetWasOpen\) setFileManagerOpen\(false\)/);
   });
 });

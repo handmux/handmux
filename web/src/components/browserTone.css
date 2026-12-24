@@ -1,0 +1,96 @@
+/* Theme the browser controls only. The preview canvas and embedded pages keep their own colors. */
+.browser-sheet :is(.browser-history, .browser-static-state, .browser-tab-wrap.active, .browser-history-tab.active) {
+  background: var(--ct-bg);
+  color: var(--ct-ink);
+}
+.browser-sheet :is(.browser-tabs, .browser-nav) { background: var(--ct-bar); }
+.browser-sheet :is(.browser-tabs, .browser-tab-wrap, .browser-history-tab, .browser-head-button,
+  .browser-nav, .browser-history-row, .browser-options-section, .browser-options-footer),
+.browser-sheet .browser-options-card > .browser-options-row { border-color: var(--ct-line); }
+.browser-sheet .browser-tab-wrap.active .browser-tab,
+.browser-sheet :is(.browser-address, .browser-address-display, .browser-nav-button, .browser-history-main,
+  .browser-options-row, .browser-options-title, .browser-close-trigger, .browser-options-action,
+  .browser-time-option, .browser-mode-option, .browser-history-mode-option),
+.browser-sheet .browser-zoom-stepper button { color: var(--ct-ink); }
+.browser-sheet :is(.browser-tab, .browser-tab-close, .browser-head-button, .browser-history-more,
+  .browser-history-url, .browser-empty, .browser-options-hint, .browser-options-footer),
+.browser-sheet :is(.browser-history-mode-menu, .browser-mode-menu) p,
+.browser-sheet .browser-options-row small, .browser-sheet .browser-static-state span,
+.browser-sheet .browser-address-form svg, .browser-sheet .browser-address::placeholder,
+.browser-sheet .browser-view-segment button { color: var(--tool-muted); }
+.browser-sheet .browser-history-tab.active { box-shadow: inset 0 -2px var(--tool-accent); }
+.browser-sheet .browser-history-list { background: var(--ct-chip); }
+.browser-sheet .browser-address-form { background: var(--ct-field); border-color: var(--ct-field-line); }
+.browser-sheet .browser-address-form:focus-within {
+  border-color: var(--tool-accent);
+  box-shadow: 0 0 0 2px var(--tool-selection);
+}
+
+/* Keep proxy and static modes distinguishable in the tab strip, menu and history. */
+.browser-sheet :is(.browser-tab-wrap, .browser-mode-switch, .browser-mode-option,
+  .browser-history-mode, .browser-history-mode-option) { --browser-mode-accent: var(--tool-accent); }
+.browser-sheet :is(.browser-tab-wrap, .browser-mode-switch, .browser-mode-option,
+  .browser-history-mode, .browser-history-mode-option).proxy { --browser-mode-accent: var(--tool-warning); }
+.browser-sheet :is(.browser-tab-wrap, .browser-mode-switch, .browser-mode-option,
+  .browser-history-mode).static { --browser-mode-accent: var(--tool-success); }
+.browser-sheet .browser-mode-switch,
+.browser-sheet .browser-history-list .browser-history-mode-option.proxy { color: var(--browser-mode-accent); }
+.browser-sheet .browser-history-mode {
+  color: var(--browser-mode-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.browser-sheet .browser-static-state button {
+  color: var(--tool-success);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.browser-sheet .browser-pane.direct .browser-page-progress { background: var(--tool-selection); }
+.browser-sheet .browser-pane.direct .browser-page-progress::after {
+  background: var(--tool-accent);
+  box-shadow: 0 0 7px var(--tool-accent);
+}
+
+.browser-sheet :is(.browser-mode-menu, .browser-history-mode-menu, .browser-options-card,
+  .browser-error, .browser-consent-card), .browser-profile-confirm-backdrop .browser-profile-confirm {
+  background: var(--ct-overlay);
+  border-color: var(--ct-field-line);
+  color: var(--ct-ink);
+  box-shadow: 0 10px 32px rgba(0,0,0,.24);
+}
+.browser-sheet :is(.browser-mode-option, .browser-time-option)[aria-pressed="true"] {
+  background: var(--tool-selection);
+  color: var(--tool-accent);
+}
+.browser-sheet :is(.browser-view-segment, .browser-zoom-stepper, .browser-title-help) {
+  background: var(--ct-bg);
+}
+.browser-sheet .browser-view-segment button[aria-pressed="true"] {
+  background: var(--tool-control);
+  color: var(--ct-ink);
+  box-shadow: 0 1px 3px rgba(0,0,0,.2);
+}
+.browser-sheet :is(.browser-close-value, .browser-title-help),
+.browser-sheet .browser-zoom-stepper .browser-zoom-value,
+.browser-sheet :is(.browser-history-head, .browser-error) button,
+.browser-sheet .browser-consent-card > svg { color: var(--tool-accent); }
+.browser-sheet .cmd-switch input:not(:checked) ~ .cmd-switch-track {
+  background: color-mix(in srgb, var(--ct-ink) 24%, transparent);
+}
+.browser-sheet button:disabled, .browser-sheet .browser-zoom-stepper button:disabled,
+.browser-sheet .browser-history-list .browser-history-mode-option:disabled {
+  color: var(--tool-muted);
+  opacity: .62;
+}
+
+/* On wide layouts the confirmation dialog lives in a separate overlay portal. */
+.browser-profile-confirm-backdrop .browser-profile-confirm :is(h2, p) { color: var(--ct-ink); }
+.browser-profile-confirm-backdrop .browser-profile-confirm ul,
+.browser-sheet .browser-consent-card :is(p, li) { color: var(--tool-muted); }
+.browser-profile-confirm-backdrop .browser-profile-confirm button,
+.browser-sheet .browser-consent-actions button { background: var(--tool-control); color: var(--ct-ink); }
+.browser-sheet .browser-consent-actions .browser-consent-enable {
+  background: var(--tool-accent); color: var(--ct-bg);
+}
+.browser-sheet .browser-options-danger, .browser-sheet .browser-history-list .browser-history-mode-option.danger,
+.browser-profile-confirm-backdrop .browser-profile-confirm button.danger { color: var(--tool-danger); }
+.browser-sheet .browser-address-mode.proxy { color: var(--tool-warning); }
+.browser-sheet .browser-address-mode.static { color: var(--tool-success); }

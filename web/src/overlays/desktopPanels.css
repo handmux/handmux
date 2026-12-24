@@ -1,0 +1,42 @@
+.settings-index { display:none }
+.settings-dismiss { justify-content:center; padding:0; font-size:24px }
+@media (min-width: 735px) {
+  .settings-page:has(.settings-index) {
+    display:grid; grid-template-columns: clamp(156px,22%,210px) minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr);
+  }
+  .settings-page:has(.settings-index) > .settings-page-head {grid-column:1/-1}
+  .settings-index {display:flex;flex-direction:column;gap:3px;padding:14px 10px;overflow:auto;border-right:1px solid #ffffff17;background:#ffffff04}
+  .settings-index button {background:none;color:inherit;border:none;border-radius:9px;text-align:left;font:inherit;font-size:14px;padding:9px 12px;min-height:38px;cursor:pointer}
+  .settings-page[data-device=tablet] .settings-index button {min-height:44px}
+  .settings-index button:is(:hover,:focus-visible) {background:#ffffff14}
+  .settings-page-group {scroll-margin-top:14px}
+}
+@media (min-width: 820px) and (min-height: 560px) {
+  .settings-page[data-device=desktop] {
+    inset:0;margin:auto;width:min(940px,94vw);height:min(800px,90dvh);border:1px solid #ffffff24;
+    border-radius:18px;overflow:hidden;box-shadow:0 22px 80px #0008,0 0 0 150vmax #0007;
+  }
+}
+body:has(.app[data-device=desktop]) .settings-card.bind-session-sheet {
+  top:50%;bottom:auto;left:50%;transform:translate(-50%,-50%);border:1px solid #ffffff1f;
+  animation:none;border-radius:16px;max-height:calc(100dvh - 24px);width:min(540px,calc(100vw - 16px));
+}
+body:has(.app[data-device=desktop]) .bind-session-sheet .bind-sheet-grabber {display:none}
+body:has(.app[data-device=desktop]) .settings-card.action-sheet {
+  width:min(320px,calc(100vw - 16px));padding:6px 10px 10px;border-radius:14px;
+  box-shadow:0 12px 38px #0006;
+}
+body:has(.app[data-device=desktop]) .action-sheet :is(.sheet-action,.sheet-cancel) {
+  min-height:36px;font-size:14px;cursor:pointer;
+}
+body:has(.app[data-device=desktop]) .action-sheet .sheet-action:not(:disabled):hover {background:#ffffff13}
+body:has(.app[data-device=desktop]) :is(.idea-panel,.inbox-panel,.settings-card.usage-card) {
+  position:fixed;inset:calc(var(--system-height,46px) + 6px) 12px auto auto;
+  width:min(384px,calc(100vw - 24px));max-width:384px;
+  max-height:calc(100dvh - var(--system-height,46px) - 24px);
+  border:1px solid #ffffff16;border-radius:16px;transform:none;animation:none;
+}
+.quick-cmd[data-direct]::after { content:" ↑"; opacity:.8; }
+.quick-fix.idea-entry { flex:none; width:36px; padding-inline:6px }
+.idea-row .idea-del { width:auto;min-width:44px;font-size:13px }

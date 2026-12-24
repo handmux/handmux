@@ -75,6 +75,121 @@ const back = async () => {
 
 
 describe('GitPanel', () => {
+  it('keeps Git on the opening pane until explicitly reopened, including a cd on the same pane', async () => {
+    const api = await import('../src/api.js');
+    api.fetchPaneCwd.mockResolvedValueOnce({cwd:'/home/u/proj'}).mockResolvedValueOnce({cwd:'/backend'}).mockResolvedValueOnce({cwd:'/docs'});
+    await render({open:true, pane:'%1', docked:true});
+    await render({open:true, pane:'%2', docked:true});
+    expect(api.fetchPaneCwd).toHaveBeenCalledTimes(1);
+    expect(q('.git-tab.active').textContent).toContain('proj');
+    await render({open:false, pane:'%2', docked:true});
+    await render({open:true, pane:'%2', docked:true});
+    expect(q('.git-tab.active').textContent).toContain('backend');
+    await render({open:false, pane:'%2', docked:true});
+    await render({open:true, pane:'%2', docked:true});
+    expect(q('.git-tab.active').textContent).toContain('docs');
+  });
+
+  it('keeps commits on a paging failure and retries only the failed read', async () => {
+    const api = await import('../src/api.js');
+    store = ['/repo'];
+    const commits = Array.from({length:20},(_,i)=>({hash:String(i),short:String(i),subject:'commit '+i,author:'a',relDate:'today'}));
+    api.gitLog.mockResolvedValueOnce({commits}).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({commits:[...commits,{...commits[0],hash:'new'}]});
+    await render({open:true,docked:true});
+    await act(async () => q('.git-history .git-more').click());
+    expect(qa('.git-commit-row')).toHaveLength(20);
+    await act(async () => q('.git-history .git-error button').click());
+    expect(qa('.git-commit-row')).toHaveLength(21);
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:40});
+  });
+
+  it('navigates a docked diff locally and keeps its selection when switching tools', async () => {
+    store = ['/home/u/proj'];
+    const onClose = vi.fn();
+    await render({open:true,docked:true,onClose});
+    expect(q('.desktop-tool-sheet.git-sheet.open')).toBeTruthy();
+    expect(q('.file-min')).toBeNull();
+    await act(async () => q('.git-row').click());
+    const diff = q('.git-reader-content');
+    await act(async () => diff.querySelector('.git-reader-gutter').click());
+    expect(q('.git-diff-line.selected')).toBeTruthy();
+    expect(history.state).toEqual(initialHistoryState);
+    await render({open:false,docked:true,onClose});
+    expect(q('.desktop-tool-sheet').hasAttribute('inert')).toBe(true);
+    await render({open:true,docked:true,onClose});
+    expect(q('.git-reader-content')).toBe(diff);
+    expect(q('.git-diff-line.selected')).toBeTruthy();
+    await act(async () => q('.git-back').click());
+    expect(q('.git-row')).toBeTruthy();
+    expect(q('.git-reader-content')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(history.state).toEqual(initialHistoryState);
+  });
+
+  it('pauses docked Git requests while hidden and refreshes once on return', async () => {
+    const api = await import('../src/api.js');
+    store = ['/home/u/proj'];
+    await render({open:true,docked:true});
+    api.gitStatus.mockClear();
+    api.gitLog.mockClear();
+    await render({open:false,docked:true});
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(api.gitStatus).not.toHaveBeenCalled();
+    expect(api.gitLog).not.toHaveBeenCalled();
+    await render({open:true,docked:true});
+    expect(api.gitStatus).toHaveBeenCalledTimes(1);
+    expect(api.gitLog).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['success', 'failure'])('ignores late repo picker %s after switching session windows', async outcome => {
+    const api = await import('../src/api.js');
+    const storage = await import('../src/storage.js');
+    let finish;
+    api.gitRepos.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => outcome === 'success'
+        ? resolve({repos:[{name:'old',path:'/home/u/old',branch:'main',dirty:false}]})
+        : reject(new Error('offline'));
+    }));
+    await render({open:true,docked:true});
+    await act(async () => q('.git-tab-add').click());
+    await act(async () => q('.browse-pick-confirm').click());
+    expect(q('.dirpick-card')).toBeNull();
+    expect(api.gitRepos).toHaveBeenCalledTimes(1);
+    store = ['/home/u/new'];
+    await render({open:true,docked:true,windowId:'w2'});
+    await act(async () => finish());
+    expect(storage.addGitRepos).not.toHaveBeenCalled();
+    expect(qa('.git-tab-label').map(button => button.title)).toEqual(['/home/u/new']);
+    expect(q('.git-error, .git-notice')).toBeNull();
+  });
+
+  it('does not resume a docked diff from a different window after hiding', async () => {
+    store = ['/home/u/proj'];
+    await render({open:true,docked:true});
+    await act(async () => q('.git-row').click());
+    expect(q('.git-reader-content')).toBeTruthy();
+    await render({open:false,docked:true});
+    store = ['/home/u/other'];
+    await render({open:false,docked:true,windowId:'w2'});
+    await render({open:true,docked:true,windowId:'w2'});
+    expect(q('.git-reader-content')).toBeNull();
+    expect(q('.git-row')).toBeTruthy();
+  });
+
+  it('restores one mobile Back level per docked Git page after narrowing', async () => {
+    store = ['/home/u/proj'];
+    await render({open:true,docked:true});
+    await act(async () => q('.git-row').click());
+    await render({open:true,docked:false});
+    expect(q('.git-reader-content')).toBeTruthy();
+    expect(q('.file-min')).toBeTruthy();
+    await back();
+    expect(q('.git-reader-content')).toBeNull();
+    expect(history.state?.gitOverlay).toBe(true);
+    await render({open:true,docked:true});
+    await waitFor(()=>expect(history.state).toEqual(initialHistoryState));
+  });
+
   it('expands untracked folders on demand and returns to the open folder', async () => {
     const api = await import('../src/api.js');
     store = ['/home/u/proj'];

@@ -54,6 +54,15 @@ describe('AddToHome', () => {
     expect(banner()).toBeNull();
   });
 
+  it('recognizes installed windows using the system controls overlay', () => {
+    setNav({ ua: UA.iosSafari });
+    vi.stubGlobal('matchMedia', query => ({matches:query === '(display-mode: window-controls-overlay)'}));
+    try {
+      render();
+      expect(banner()).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('renders nothing once dismissed', () => {
     localStorage.setItem('tw_a2hs_dismissed', '1');
     setNav({ ua: UA.iosSafari });

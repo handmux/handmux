@@ -5,6 +5,7 @@ import { mimeFromName } from '../mime.js';
 import ActionSheet from './ActionSheet.jsx';
 import { useToast } from '../overlays/Toast.js';
 import { t } from '../i18n';
+import { MoreHorizontalIcon } from './icons.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 
 const MAX = 6;            // max zoom multiplier over fit-to-width
@@ -54,6 +55,7 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
   useBackButton(menuOpen, () => setMenuOpen(false));
   useEffect(() => {
     setMenuOpen(false);
+    setView({ s: 1, x: 0, y: 0 });
     setShareError('');
     return () => {
       ++generation.current;
@@ -203,8 +205,11 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
       />
       <div className="doc-image-zoom" onPointerDown={(e) => e.stopPropagation()}>
         <button onClick={() => zoomBy(1 / 1.5)} disabled={view.s <= 1} aria-label={t('imageviewer.zoomOut')}>−</button>
-        <span className="doc-image-zoom-val" aria-hidden="true">{Math.round(view.s * 100)}%</span>
+        <button type="button" className="doc-image-zoom-val" aria-label={t('bind.reset')}
+          title={t('bind.reset')} onClick={() => apply(1, 0, 0)}>{Math.round(view.s * 100)}%</button>
         <button onClick={() => zoomBy(1.5)} disabled={view.s >= MAX} aria-label={t('imageviewer.zoomIn')}>＋</button>
+        <button type="button" aria-label={t('common.more')} aria-haspopup="dialog" aria-expanded={menuOpen}
+          onClick={() => { setShareError(''); setMenuOpen(true); }}><MoreHorizontalIcon /></button>
       </div>
       <ActionSheet
         open={menuOpen}

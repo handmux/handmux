@@ -1,11 +1,15 @@
-import { LATEST_RELEASE } from './changelog.js';
+import { version as packageVersion } from '../../server/package.json';
+
+declare const __HANDMUX_LATEST_RELEASE__: string | null | undefined;
+export const LATEST_RELEASE = typeof __HANDMUX_LATEST_RELEASE__ === 'undefined'
+  ? packageVersion : __HANDMUX_LATEST_RELEASE__;
 
 declare const __HANDMUX_CLIENT_VERSION__: string | undefined;
 
 export const SERVER_VERSION_HEADER = 'X-Handmux-Server-Version';
 export const SERVER_VERSION_EVENT = 'handmux:server-version';
 
-// Vite injects this from server/package.json. The changelog fallback keeps source-level test/dev
+// Vite injects this from server/package.json. The release fallback keeps source-level test/dev
 // environments usable when the module is evaluated without the Vite define.
 export const CLIENT_VERSION = typeof __HANDMUX_CLIENT_VERSION__ === 'string'
   ? __HANDMUX_CLIENT_VERSION__ : LATEST_RELEASE;

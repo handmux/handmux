@@ -627,8 +627,14 @@ export function useConversationLongPressCopy({
       event.stopPropagation();
       return;
     }
+    onPointerDown?.(event);
+    if (event.pointerType === 'mouse') {
+      // A trackpad drag must not compete with a previous touch selection or its pending timer.
+      if (activeRef.current) dismiss();
+      else cancel();
+      return;
+    }
     if (activeRef.current) {
-      onPointerDown?.(event);
       const block = resolveBlock(event.target);
       const selected = modelRef.current;
       const offset = block && selected?.rootId === block.id
@@ -646,8 +652,6 @@ export function useConversationLongPressCopy({
       }
       return;
     }
-    onPointerDown?.(event);
-    if (event.pointerType === 'mouse') return;
     cancel();
     pressRef.current = {
       timer: window.setTimeout(fire, LONG_PRESS_MS),

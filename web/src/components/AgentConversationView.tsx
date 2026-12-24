@@ -1,5 +1,7 @@
 import { useToast } from '../overlays/Toast.js';
 import { UnauthorizedError } from '../apiErrors.js';
+import './desktopConversation.css';
+import { observeConversationColumn } from './conversationColumn.js';
 import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
 import type { ConversationQuestion, ConversationRevertRequest, ConversationRevertResult } from '../agentConversationTypes.js';
@@ -847,7 +849,11 @@ export default function AgentConversationView({
     const element = scrollRef.current;
     if (!element) return;
     element.addEventListener(MATH_RENDERED, syncMarkdownLayout);
-    return () => element.removeEventListener(MATH_RENDERED, syncMarkdownLayout);
+    const stop = observeConversationColumn(element, syncMarkdownLayout);
+    return () => {
+      stop?.();
+      element.removeEventListener(MATH_RENDERED, syncMarkdownLayout);
+    };
   }, [hasTimeline, syncMarkdownLayout]);
 
   return (<>

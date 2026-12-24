@@ -111,7 +111,8 @@ export function pushSupported() {
 export function isStandalone() {
   if (typeof window === 'undefined') return false;
   const iosNavigator = window.navigator as Navigator & { standalone?: boolean };
-  return window.matchMedia?.('(display-mode: standalone)').matches || iosNavigator.standalone === true;
+  return window.matchMedia?.('(display-mode: standalone)').matches
+    || window.matchMedia?.('(display-mode: window-controls-overlay)').matches || iosNavigator.standalone === true;
 }
 const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent || '');
 

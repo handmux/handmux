@@ -1,0 +1,91 @@
+/* Git shares the file sheet on phones and in the docked workspace. */
+.git-sheet :is(.git-tab, .git-tab-add, .git-branch-bar, .git-band, .git-row,
+  .git-commit-msg, .git-reader-refresh),
+.git-sheet .git-head .git-refresh {
+  border-color: var(--ct-line);
+}
+.git-sheet .git-tab.active {
+  background: var(--ct-bg);
+  box-shadow: inset 0 -2px var(--tool-accent);
+}
+.git-sheet :is(.git-band, .git-row.git-local-link, .git-commit-msg, .git-reader-refresh, .git-reader-head) {
+  background: var(--ct-bar);
+}
+.git-sheet :is(.git-drill-title, .git-branch-bar, .git-band, .git-fold, .git-row,
+  .git-commit-msg, .git-dd-item, .git-reader-head),
+.git-sheet .git-tab.active .git-tab-label {
+  color: var(--ct-ink);
+}
+.git-sheet :is(.git-tab-label, .git-tab-x, .git-chevron, .git-meta, .git-tree-count,
+  .git-group, .git-loading, .git-empty, .git-notice, .git-badge-q, .git-commit-meta,
+  .git-reader-side, .git-reader-count, .git-line-no, .git-drill-title svg,
+  .git-commit-row > svg, .git-result > div) {
+  color: var(--tool-muted);
+}
+.git-sheet :is(.git-back, .git-tab-add, .git-action, .git-row.git-base, .git-row.git-local-link,
+  .git-dd-item > svg, .git-tree-item[aria-pressed=true] strong, .git-hash, .git-badge-r,
+  .git-reader-line, .git-reader-toolbar .git-reader-copy, .git-reader-refresh) {
+  color: var(--tool-accent);
+}
+.git-sheet .git-branch-pill {
+  color: var(--ct-ink);
+  background: var(--tool-control);
+}
+.git-sheet .git-branch-pill.git-branch-same {
+  color: var(--tool-muted);
+  background: var(--ct-chip);
+}
+.git-sheet :is(.git-row:active, .git-dd-item:active, .git-dd-item[aria-pressed=true]) {
+  background: var(--tool-selection);
+}
+.git-sheet :is(.git-error, .git-badge-d, .git-badge-u, .git-behind) { color: var(--tool-danger); }
+.git-sheet :is(.git-badge-a, .git-ahead) { color: var(--tool-success); }
+.git-sheet .git-badge-m { color: var(--tool-warning); }
+
+/* Branch, worktree and remote pickers. */
+.git-sheet :is(.action-sheet, .git-fetch-dialog) {
+  color: var(--ct-ink);
+  background: var(--ct-overlay);
+}
+.git-sheet :is(.action-sheet .settings-title, .git-fetch-dialog h2, .git-fetch-dialog #git-fetch-body) {
+  color: var(--ct-ink);
+}
+.git-sheet .git-fetch-dialog .git-fetch-path { color: var(--tool-muted); }
+.git-sheet .git-fetch-dialog p[role=alert] { color: var(--tool-danger); }
+.git-sheet .git-fetch-dialog .settings-confirm-actions,
+.git-sheet .git-fetch-dialog .settings-confirm-actions button + button { border-color: var(--ct-line); }
+.git-sheet .git-fetch-dialog .settings-confirm-actions button { color: var(--ct-ink); }
+.git-sheet .git-fetch-dialog .settings-confirm-actions button:last-child { color: var(--tool-accent); }
+.git-sheet .git-fetch-remotes button[aria-pressed=true] {
+  background: var(--tool-selection);
+  color: var(--tool-accent);
+}
+
+/* Tint the rows, keeping syntax tokens legible and +/- distinct when selected. */
+.git-sheet .git-diff-trunc {
+  background: color-mix(in srgb, var(--tool-warning) 10%, var(--ct-bg));
+  color: var(--tool-warning);
+  border-color: var(--ct-line);
+}
+.git-sheet .git-reader-content .git-diff-hunk {
+  color: var(--tool-accent);
+  background: var(--ct-bar);
+}
+.git-sheet .git-diff-ctx { color: var(--ct-ink); }
+.git-sheet .git-diff-add { --git-change: var(--tool-success); }
+.git-sheet .git-diff-del { --git-change: var(--tool-danger); }
+.git-sheet :is(.git-diff-add, .git-diff-del) {
+  background: color-mix(in srgb, var(--git-change) 12%, var(--ct-bg));
+  color: var(--ct-ink);
+}
+.git-sheet :is(.git-diff-add, .git-diff-del) .git-line-mark { color: var(--git-change); }
+.git-sheet .git-reader-content .git-diff-line.selected {
+  box-shadow: inset 3px 0 var(--tool-accent), inset 0 0 0 100vmax color-mix(in srgb, var(--tool-accent) 9%, transparent);
+}
+.git-sheet .git-reader-content .selected .git-line-no { color: var(--ct-ink); }
+.git-sheet .git-reader-manual {
+  color: var(--ct-ink);
+  background: var(--ct-field);
+  border-color: var(--ct-line);
+}
+.git-sheet .git-reader-head button { color: var(--tool-accent); }

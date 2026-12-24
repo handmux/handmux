@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ChevronDownIcon,
   CheckIcon,
@@ -12,6 +12,7 @@ import {
   ArrowRightIcon,
   XIcon,
 } from './icons.jsx';
+import './desktopBrowser.css';
 import { BROWSER_CLOSE_AFTER_OPTIONS } from '../browserState.js';
 import { diagnoseBrowserProxyLease, fetchPaneCwd } from '../api.js';
 import { t } from '../i18n';
@@ -30,6 +31,8 @@ type StaticPreviewController = ReturnType<typeof usePreviews>;
 type BrowserSiteVersion = 'mobile' | 'desktop';
 
 interface BrowserSheetProps {
+  desktop?: boolean;
+  docked?: boolean;
   browser: BrowserController;
   staticPreview: StaticPreviewController;
 }
@@ -116,7 +119,7 @@ function orderedOpenTabs(
   });
 }
 
-export default function BrowserSheet({ browser, staticPreview }: BrowserSheetProps) {
+export default function BrowserSheet({ browser, staticPreview, desktop = false, docked = false }: BrowserSheetProps) {
   const {
     open, accessEnabled, consentOpen, tabs, activeId, historyActive, closeAfter, history, error,
     persistProxyLogin, proxyAvailable,
@@ -141,6 +144,8 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   const showAddressEditor = !staticMode && (homeActive || editingAddress || !webActive);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const optionsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const modeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
   const [timeOpen, setTimeOpen] = useState(false);
@@ -234,6 +239,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   useLayoutEffect(() => {
     directoryRequest.current += 1;
     setDirOpen(false);
+    if (!open) setClearConfirmation(null);
   }, [activeId, homeActive, open, staticActive?.name, staticMode]);
 
   useLayoutEffect(() => {
@@ -260,7 +266,25 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
     (selected || choices?.[0])?.focus();
   }, [modeOpen]);
 
-  useEscapeLayer(modeOpen && open, () => {
+  // A docked menu must leave the editor and terminal free to use Escape and Tab.
+  useEffect(() => {
+    if (!docked || !open || clearConfirmation || (!modeOpen && !optionsOpen && !historyModeOpen)) return;
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && sheetRef.current?.contains(event.target)) return;
+      setModeOpen(false);
+      setOptionsOpen(false);
+      setTimeOpen(false);
+      setHistoryModeOpen(null);
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+    };
+  }, [docked, open, clearConfirmation, modeOpen, optionsOpen, historyModeOpen]);
+
+  useEscapeLayer(!docked && modeOpen && open, () => {
     setModeOpen(false);
     modeTriggerRef.current?.focus();
   });
@@ -311,7 +335,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   ]);
 
   useModalFocusTrap({
-    active: !!clearConfirmation,
+    active: open && !!clearConfirmation,
     dialogRef: clearDialogRef,
     initialFocusRef: clearCancelRef,
     returnFocusRef: clearTriggerRef,
@@ -667,7 +691,11 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   const newTab = () => {
     selectHistory();
     setAddress('');
-    if (menuMode !== 'static') requestAnimationFrame(() => addressRef.current?.focus());
+    if (menuMode !== 'static') requestAnimationFrame(() => {
+      if (openRef.current && (!docked || sheetRef.current?.contains(document.activeElement))) {
+        addressRef.current?.focus();
+      }
+    });
   };
 
   const openDirPicker = async () => {
@@ -736,9 +764,34 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
     || diagnosticMessage;
   const tabStripEntries = orderedOpenTabs(tabs, staticPreview?.tabs || []);
 
+  const inlineControls = desktop && bodySize.width >= 760;
+  const widthButtons = (
+    <div className="browser-view-segment" role="group" aria-label={t('browser.viewMode')}>
+      <button aria-pressed={pageWidth === 'narrow'}
+        onClick={() => { widthInitialized.current = true; setPageWidth('narrow'); }}>{t('browser.narrowWidth')}</button>
+      <button aria-pressed={pageWidth === 'wide'}
+        onClick={() => { widthInitialized.current = true; setPageWidth('wide'); }}>{t('browser.wideWidth')}</button>
+    </div>
+  );
+  const zoomButtons = (
+    <div className="browser-zoom-stepper" role="group" aria-label={t('browser.zoomPage')}>
+      <button onClick={() => zoomPageBy(-1)} disabled={pageZoom <= (PAGE_ZOOM_STEPS[0] ?? pageZoom)}
+        aria-label={t('preview.zoomOut')}>−</button>
+      <button className="browser-zoom-value" onClick={() => setPageZoom(1)}
+        aria-label={t('browser.resetZoom')}>{Math.round(pageZoom * 100)}%</button>
+      <button onClick={() => zoomPageBy(1)}
+        disabled={pageZoom >= (PAGE_ZOOM_STEPS.at(-1) ?? pageZoom)}
+        aria-label={t('preview.zoomIn')}>＋</button>
+    </div>
+  );
+
+  const sheetClass = docked ? 'file-sheet browser-sheet desktop-tool-sheet' : 'file-sheet browser-sheet';
+  // True modals such as the directory picker need the whole window even in a narrow tool column.
+  const DialogHost = docked ? OverlayPortal : Fragment;
   if (consentOpen) return (
     <OverlayPortal>
-      <div className="file-sheet browser-sheet open browser-consent" role="dialog" aria-modal="true" aria-label={t('browser.consentTitle')}>
+      <div className={`${sheetClass} open browser-consent`} role={docked ? 'region' : 'dialog'}
+        aria-modal={docked ? undefined : true} aria-label={t('browser.consentTitle')}>
         <div className="browser-consent-card">
           <GlobeIcon />
           <h2>{t('browser.consentTitle')}</h2>
@@ -760,7 +813,25 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
 
   return (
     <OverlayPortal>
-      <div className={`file-sheet browser-sheet ${open ? 'open' : ''}`} aria-hidden={!open}>
+      <div ref={sheetRef} className={`${sheetClass} ${open ? 'open' : ''}`} aria-hidden={!open}
+        {...(!open ? { inert: '' as const } : {})}
+        {...(docked ? { role: 'region', 'aria-label': t('app.browser') } : {})}
+        onKeyDown={event => {
+          if (!docked || event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return;
+          if (modeOpen) {
+            setModeOpen(false);
+            modeTriggerRef.current?.focus();
+          } else if (optionsOpen) {
+            setOptionsOpen(false);
+            setTimeOpen(false);
+            optionsTriggerRef.current?.focus();
+          } else if (historyModeOpen) {
+            setHistoryModeOpen(null);
+            sheetRef.current?.querySelector<HTMLButtonElement>('.browser-history-more[aria-expanded="true"]')?.focus();
+          } else return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}>
       <div className="browser-tabs" role="tablist" aria-label={t('browser.openTabs')}
         {...(clearConfirmation ? { inert: '' as const } : {})}>
         <button className={`browser-tab browser-history-tab ${homeActive ? 'active' : ''}`} role="tab"
@@ -808,8 +879,8 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
           })}
         </div>
         <button className="browser-head-button" aria-label={t('browser.newTab')} title={t('browser.newTab')} onClick={newTab}><PlusIcon /></button>
-        <button className="browser-head-button" aria-label={t('browser.minimize')} title={t('browser.minimize')}
-          onClick={() => { setOptionsOpen(false); setOpen(false); }}><ChevronDownIcon /></button>
+        {!docked && <button className="browser-head-button" aria-label={t('browser.minimize')} title={t('browser.minimize')}
+          onClick={() => { setOptionsOpen(false); setOpen(false); }}><ChevronDownIcon /></button>}
       </div>
 
       <div className="browser-nav" {...(clearConfirmation ? { inert: '' as const } : {})}>
@@ -912,21 +983,20 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
             {activeLoading && proxied ? <XIcon /> : <RefreshIcon />}
           </button>
         )}
-        <button className="browser-nav-button browser-options-trigger" aria-label={t('browser.menu')}
+        {inlineControls && <div className="browser-inline-controls">
+          {widthButtons}
+          {active && !homeActive && zoomButtons}
+        </div>}
+        <button ref={optionsTriggerRef} className="browser-nav-button browser-options-trigger" aria-label={t('browser.menu')}
           aria-expanded={optionsOpen} onClick={() => { setModeOpen(false); setOptionsOpen((value) => !value); }}><MoreHorizontalIcon /></button>
         {optionsOpen && open && (
           <>
             <div className="browser-options-backdrop" onClick={() => setOptionsOpen(false)} />
             <div className="browser-options-card" role="dialog" aria-label={t('browser.menu')}>
-              <div className="browser-options-row browser-width-row">
+              {!inlineControls && <div className="browser-options-row browser-width-row">
                 <strong>{t('browser.pageWidth')}</strong>
-                <div className="browser-view-segment" role="group" aria-label={t('browser.viewMode')}>
-                  <button aria-pressed={pageWidth === 'narrow'}
-                    onClick={() => { widthInitialized.current = true; setPageWidth('narrow'); }}>{t('browser.narrowWidth')}</button>
-                  <button aria-pressed={pageWidth === 'wide'}
-                    onClick={() => { widthInitialized.current = true; setPageWidth('wide'); }}>{t('browser.wideWidth')}</button>
-                </div>
-              </div>
+                {widthButtons}
+              </div>}
 
               {proxied && (
                 <div className="browser-options-row browser-site-version-row">
@@ -941,19 +1011,11 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
                 </div>
               )}
 
-              {active && !homeActive && (
+              {!inlineControls && active && !homeActive && (
                 <div className="browser-options-section">
                   <div className="browser-options-row browser-zoom-row">
                     <strong>{t('browser.zoomPage')}</strong>
-                    <div className="browser-zoom-stepper" role="group" aria-label={t('browser.zoomPage')}>
-                      <button onClick={() => zoomPageBy(-1)} disabled={pageZoom <= (PAGE_ZOOM_STEPS[0] ?? pageZoom)}
-                        aria-label={t('preview.zoomOut')}>−</button>
-                      <button className="browser-zoom-value" onClick={() => setPageZoom(1)}
-                        aria-label={t('browser.resetZoom')}>{Math.round(pageZoom * 100)}%</button>
-                      <button onClick={() => zoomPageBy(1)}
-                        disabled={pageZoom >= (PAGE_ZOOM_STEPS.at(-1) ?? pageZoom)}
-                        aria-label={t('preview.zoomIn')}>＋</button>
-                    </div>
+                    {zoomButtons}
                   </div>
                 </div>
               )}
@@ -1202,7 +1264,8 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
           </div>
         )}
       </div>
-      <DirPicker
+      {open && (dirOpen || clearConfirmation) && <DialogHost>
+      <DirPicker className="tool-directory"
         open={dirOpen}
         seedCwd={seedCwd}
         pane={staticPreview?.pane}
@@ -1260,6 +1323,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
           </div>
         </div>
       )}
+      </DialogHost>}
     </div>
     </OverlayPortal>
   );

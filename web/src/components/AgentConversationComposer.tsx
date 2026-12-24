@@ -1,3 +1,5 @@
+import { IdeaButton } from '../features/ideas/IdeaButton.js';
+import { observeConversationColumn } from './conversationColumn.js';
 import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import type { ConversationRecovery } from '../agentConversationTypes.js';
 import { scheduledRecoveryTime } from '../scheduledMessagesPresentation.js';
@@ -58,6 +60,7 @@ export interface ScheduledRecoveryRequest { agentId: string; sessionId: string; 
 
 export interface AgentConversationComposerHandle {
   fill(text: string): void;
+  insert?(text: string): boolean;
   restoreRevertedPrompt(run: AgentRunRef, text: string): boolean;
   openScheduledRecovery(request: ScheduledRecoveryRequest): void;
 }
@@ -334,8 +337,23 @@ function AgentConversationComposer({
     setValue(text);
     return true;
   }, [editOwner]);
-  useImperativeHandle(forwardedRef, () => ({ fill, openScheduledRecovery, restoreRevertedPrompt }),
-    [fill, openScheduledRecovery, restoreRevertedPrompt]);
+  const insert = useCallback((text: string): boolean => {
+    const field = ref.current;
+    if (!text || !field || !isEditCurrent(editOwner) || draftLockedRef.current || recordingRef.current) return false;
+    const { value: draft, selectionStart, selectionEnd } = field;
+    const cursor = selectionStart + text.length;
+    voiceAnchorRef.current = null;
+    saveDraft(draft.slice(0, selectionStart) + text + draft.slice(selectionEnd));
+    requestAnimationFrame(() => {
+      if (!isEditCurrent(editOwner) || field !== ref.current) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(cursor, cursor);
+      autoGrow(field);
+    });
+    return true;
+  }, [agentId, sessionId, editOwner]);
+  useImperativeHandle(forwardedRef, () => ({ fill, insert, openScheduledRecovery, restoreRevertedPrompt }),
+    [fill, insert, openScheduledRecovery, restoreRevertedPrompt]);
 
   const insertPaths = (paths: string[]): void => {
     if (!paths.length) return;
@@ -465,6 +483,7 @@ function AgentConversationComposer({
     }
   };
   useLayoutEffect(() => autoGrow(ref.current), [displayValue]);
+  useLayoutEffect(() => observeConversationColumn(ref.current, () => autoGrow(ref.current)), []);
   const cardPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!isConversationComposerCardPointerTarget(event.currentTarget, event.target)) return;
     const button = event.target instanceof Element && event.target.closest('button');
@@ -496,6 +515,7 @@ function AgentConversationComposer({
     <div className="chat-composer agent-conversation-composer" onPointerDown={keepComposerFocus}>
       {headerContent}
       <div className="cc-quick quick-bar">
+        <IdeaButton />
         {tmuxSession && paneId && (conversation.descriptor === null || canSend) && <div className="quick-fixed"><button type="button" disabled={!canSend}
           className={`quick-fix scheduled-shortcut ${scheduledExceptions ? 'scheduled-shortcut-alert' : scheduledCount > 0 ? 'scheduled-shortcut-active' : 'scheduled-shortcut-neutral'}`}
           aria-label={scheduledLabel} onClick={() => { ref.current?.blur(); setScheduledSeed(undefined); setScheduledOpen(scheduledScopeKey); }}>
@@ -513,7 +533,7 @@ function AgentConversationComposer({
               setValue(item.text);
               saveDraft(item.text);
               requestAnimationFrame(() => ref.current?.focus());
-            }}>{item.text}</button>
+            }} data-direct={item.enter || undefined}>{item.text}</button>
         ))}
         <button type="button" className="quick-cmd quick-cmd-add" aria-label={t('chat.editTitle')}
           onClick={() => setEditOpen(true)}><GearIcon /></button>

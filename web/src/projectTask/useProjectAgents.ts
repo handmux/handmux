@@ -1,3 +1,5 @@
+import { insertAt } from '../components/desktopNavigationOrder.js';
+import {projectListReads, useProjectListDemand} from './projectListReads.js';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {listProjectAgents} from './api.js';
 import type {ProjectAgentRole} from './contracts.js';
@@ -42,6 +44,8 @@ export interface ProjectAgentsState {
 }
 const empty = (): ProjectAgentsState => ({roles: [], loaded: false, initialReadSettled: false, loading: false, error: null});
 
+const displayLists = projectListReads(id => listProjectAgents(id));
+
 export function useProjectAgents(projectIds: readonly string[], active: boolean) {
   const [states, setStates] = useState<Record<string, ProjectAgentsState>>({});
   // Only an outstanding list can race a local save. Its overlay also identifies the current request.
@@ -51,14 +55,16 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
   const [,setOrderRevision] = useState(0);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const refresh = useCallback(async (projectId: string): Promise<void> => {
+  const read = useCallback(async (projectId: string, display: boolean): Promise<void> => {
     if (tombstones.current.has(projectId)) return;
     const saved = new Map<string, ProjectAgentRole>();
     pending.current.set(projectId, saved);
     const current = () => mounted.current && pending.current.get(projectId) === saved;
     setStates(rows => ({...rows, [projectId]: {...rows[projectId] ?? empty(), loading: true, error: null}}));
     try {
-      const roles = await listProjectAgents(projectId);
+      const roles = display
+        ? await displayLists.read(projectId, pending)
+        : await listProjectAgents(projectId);
       if (!current()) return;
       const merged = new Map(roles.filter(role=>!removed.current.has(role.id)).map(role => [role.id, role]));
       for (const [id, role] of saved) {
@@ -71,13 +77,17 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
       if (current()) pending.current.delete(projectId);
     }
   }, []);
-  const idsKey = JSON.stringify(projectIds);
-  useEffect(() => {
-    if (!active) return;
-    const ids = JSON.parse(idsKey) as string[];
-    for (const id of ids) void refresh(id);
-    return () => { for (const id of ids) pending.current.delete(id); };
-  }, [idsKey, active, refresh]);
+  const refresh = useCallback((id: string) => {
+    displayLists.invalidate(id);
+    return read(id, false);
+  }, [read]);
+  const load = useCallback((id: string) => read(id, true), [read]);
+  const release = useCallback((id: string) => {
+    pending.current.delete(id);
+    displayLists.release(id, pending);
+  }, []);
+  useProjectListDemand(projectIds, active, load, release);
+
   const recordLocal = (role: ProjectAgentRole): void => {
     if (!mounted.current || tombstones.current.has(role.projectId) || removed.current.has(role.id)) return;
     const saved = pending.current.get(role.projectId);
@@ -91,6 +101,7 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
   };
   useEffect(()=>subscribeProjectAgents(change=>{
     if(change.kind==='order'){setOrderRevision(value=>value+1);return;}
+    displayLists.invalidate(change.kind === 'saved' ? change.role.projectId : change.projectId);
     if(change.kind==='saved'){recordLocal(change.role);return;}
     if (change.kind === 'projectRemoved') {
       tombstones.current.add(change.projectId);
@@ -125,8 +136,22 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
   return {states:orderedStates, refresh, record, remove, move, removeProject: removeProjectLists, isProjectRemoved};
 }
 
+export function reorderProjectItems(projectId: string, visible: string[], id: string, destination: number): boolean {
+  try {
+    const key = ORDER_PREFIX + projectId;
+    const saved: unknown = JSON.parse(localStorage.getItem(key) || '[]');
+    const ids = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : [];
+    const all = [...new Set([...ids, ...visible])];
+    const order = insertAt(all, visible, id, destination);
+    if (!order) return false;
+    localStorage.setItem(key, JSON.stringify(order));
+  } catch { return false; }
+  publish({kind:'order',projectId});
+  return true;
+}
+
 export function moveProjectItem(projectId:string,items:readonly {id:string}[],id:string,direction:'left'|'right'):boolean {
- const ordered=orderedProjectAgents(projectId,items),target=moveTarget(ordered,id,direction);if(!target)return true;
- const ids=ordered.map(row=>row.id),a=ids.indexOf(id),b=ids.indexOf(target.id);[ids[a],ids[b]]=[ids[b]!,ids[a]!];
- try{localStorage.setItem(ORDER_PREFIX+projectId,JSON.stringify(ids))}catch{return false;}publish({kind:'order',projectId});return true;
+  const ordered = orderedProjectAgents(projectId, items);
+  const target = moveTarget(ordered, id, direction);
+  return !target || reorderProjectItems(projectId, ordered.map(row => row.id), id, ordered.indexOf(target));
 }

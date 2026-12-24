@@ -587,9 +587,9 @@ describe('generic Agent Conversation UI', () => {
     expect(styles).toMatch(/\.cc-config-trigger svg\s*\{[^}]*flex:\s*none/);
   });
 
-  it('keeps native mouse selection on desktop while touch uses the custom callout', () => {
+  it('switches between native mouse selection and the touch callout without keeping a stale selection', () => {
     expect(styles).toMatch(/\.chat-scroll,\s*\.tool-sheet\[role="dialog"\]\s*\{[^}]*user-select:\s*none;[^}]*-webkit-user-select:\s*none;[^}]*-webkit-touch-callout:\s*none/);
-    expect(styles).toMatch(/\.app\[data-desktop-input="true"\] \.chat-scroll,\s*\.app\[data-desktop-input="true"\] \.tool-sheet\[role="dialog"\]\s*\{[^}]*user-select:\s*text;[^}]*-webkit-user-select:\s*text/);
+    expect(styles).toMatch(/\.chat-scroll\[data-mouse-selection\],\s*\.tool-sheet\[role="dialog"\]\[data-mouse-selection\]\s*\{[^}]*user-select:\s*text;[^}]*-webkit-user-select:\s*text/);
     expect(styles).toMatch(/\.chat-copy-active \[data-conversation-copy-root\]\s*\{[^}]*user-select:\s*text;[^}]*-webkit-user-select:\s*text/);
     expect(styles).toMatch(/\.chat-copy-active \[data-conversation-copy-root\]::selection\s*\{[^}]*background:\s*rgba\(10,132,255,\.50\)/);
     vi.useFakeTimers();
@@ -606,9 +606,17 @@ describe('generic Agent Conversation UI', () => {
       const bubble = container.querySelector('.chat-bubble') as HTMLElement;
       const pointerDown = new Event('pointerdown', { bubbles: true, cancelable: true });
       Object.assign(pointerDown, { pointerType: 'mouse', clientX: 80, clientY: 100 });
+      fireEvent.pointerDown(bubble, { pointerType: 'touch', clientX: 80, clientY: 100 });
       fireEvent(bubble, pointerDown);
       act(() => vi.advanceTimersByTime(500));
-      expect(container.querySelector('.chat-copy-callout')).toBeNull();
+      expect(screen.queryByRole('button', {name: '复制'})).toBeNull();
+
+      fireEvent.pointerDown(bubble, { pointerType: 'touch', clientX: 80, clientY: 100 });
+      act(() => vi.advanceTimersByTime(500));
+      expect(screen.getByRole('button', {name: '复制'})).toBeTruthy();
+      expect(fireEvent(bubble, pointerDown)).toBe(true);
+      expect(screen.queryByRole('button', {name: '复制'})).toBeNull();
+      expect(container.querySelector('.chat-copy-active')).toBeNull();
     } finally {
       restoreRealTimers();
     }
@@ -3824,6 +3832,61 @@ describe('generic Agent Conversation UI', () => {
     Object.defineProperty(scroll, 'scrollHeight', { value: 900 });
     rerender(<Probe />);
     expect(duringLayout).toBe(900);
+  });
+
+  it('reflows the draft and keeps the reading position when sidebars change the column width', () => {
+    const observed = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) { observed.set(element, this.callback); }
+      disconnect() {
+        for (const [element, callback] of observed) if (callback === this.callback) observed.delete(element);
+      }
+    });
+    vi.stubGlobal('innerWidth', 1440);
+    try {
+      const conversation = controller({ items: [{ key: 'reply', provisional: false, item: {
+        id: 'reply', sessionId: 'session-1', status: 'complete', kind: 'message', role: 'assistant',
+        content: [{ type: 'text', text: 'reply' }],
+      } }] });
+      const { container, unmount } = render(<div className="conversation-page">
+        <AgentConversationView conversation={conversation} />
+        <AgentConversationComposer agentId="pi" sessionId="column-resize" busy={false} conversation={conversation} />
+      </div>);
+      const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+      const draft = container.querySelector<HTMLTextAreaElement>('.cc-text')!;
+      let width = 560;
+      Object.defineProperties(scroll, {
+        clientWidth: { get: () => width },
+        clientHeight: { value: 400 },
+        scrollHeight: { value: 900 },
+      });
+      Object.defineProperties(draft, {
+        clientWidth: { get: () => width },
+        scrollHeight: { get: () => width < 600 ? 100 : 60 },
+      });
+      draft.focus();
+      fireEvent.change(draft, { target: { value: 'unfinished' } });
+      const resize = () => act(() => {
+        for (const element of [draft, scroll]) observed.get(element)!([], {} as ResizeObserver);
+      });
+      resize();
+      expect(draft.style.height).toBe('100px');
+      expect(scroll.scrollTop).toBe(900);
+      scroll.scrollTop = 200;
+      fireEvent.scroll(scroll);
+      width = 740;
+      resize();
+      expect(scroll.scrollTop).toBe(200);
+      expect(draft.style.height).toBe('60px');
+      expect(draft.value).toBe('unfinished');
+      expect(document.activeElement).toBe(draft);
+      unmount();
+      expect(observed.has(draft)).toBe(false);
+      expect(observed.has(scroll)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(['image', 'math'])('keeps following layout changes for %s while respecting readers', media => {

@@ -1,0 +1,38 @@
+/* Keep the menus and their fixed backdrops inside the preview. The iframe's
+   layout width and zoom still come from the measured browser-content box. */
+.browser-sheet.desktop-tool-sheet {
+  container: browser-panel / size;
+  contain: paint;
+}
+.browser-sheet.desktop-tool-sheet .browser-tabs { padding-top: 0; }
+.browser-sheet.desktop-tool-sheet .browser-tab-wrap { max-width: min(250px, 55cqw); }
+.browser-sheet.desktop-tool-sheet :is(.browser-options-card, .browser-mode-menu) {
+  max-width: calc(100% - 12px);
+  max-height: min(620px, 100cqh - 108px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.browser-sheet.desktop-tool-sheet .browser-history-mode-menu { max-width: calc(100% - 16px); }
+.browser-sheet.desktop-tool-sheet .browser-error span { min-width: 0; overflow-wrap: anywhere; }
+@container browser-panel (max-width: 430px) {
+  .desktop-tool-sheet .browser-nav { gap: 1px; padding-inline: 3px; }
+  .desktop-tool-sheet .browser-options-row { gap: 6px; flex-wrap: wrap; }
+  .desktop-tool-sheet .browser-options-card .browser-view-segment button { padding-inline: 6px; }
+  .desktop-tool-sheet .browser-consent-card { padding: 16px; }
+  .desktop-tool-sheet .browser-error { flex-wrap: wrap; }
+}
+
+.browser-inline-controls { display: flex; flex: none; align-items: center; gap: 6px; }
+.browser-inline-controls .browser-view-segment button { padding-inline: 8px; min-height: 28px; }
+.browser-inline-controls .browser-zoom-stepper button { height: 30px; }
+.browser-sheet.browser-consent {
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.browser-sheet.browser-consent .browser-consent-card {
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.browser-consent-card .browser-consent-actions { flex-wrap: wrap; }
+.browser-consent-card .browser-consent-actions button { min-height: 44px; }

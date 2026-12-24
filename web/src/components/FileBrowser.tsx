@@ -35,9 +35,9 @@ interface DirectoryEntry {
 // Entries the "收起隐藏项" switch tucks away: dotfiles (`.git`, `.DS_Store`, `.env`) and the one heavy
 // generated dir that is never dot-prefixed. Only well-known noise — a name like `dist` or `build` is
 // often something the user actually wants to open. Default is OFF, so a folder lists as it is.
-const isHiddenEntry = (name: string): boolean => name.startsWith('.') || name === 'node_modules';
+export const isHiddenEntry = (name: string): boolean => name.startsWith('.') || name === 'node_modules';
 
-interface DirectoryListing {
+export interface DirectoryListing {
   path: string;
   home: string;
   roots?: string[];
@@ -56,6 +56,7 @@ export interface FileBrowserProps {
   projectRoot?: string | null;
   onNavigate?: (path: string) => void;
   onNavigateStart?: () => void;
+  onListing?: (listing: DirectoryListing) => void;
   onOpenDoc: (path: string) => void;
   onJumpToCwd?: (() => void | Promise<void>) | null;
   pendingFile?: File | null;
@@ -78,7 +79,7 @@ const isEntryType = (value: unknown): value is DirectoryEntryType => (
   value === 'dir' || value === 'doc' || value === 'image' || value === 'file'
 );
 
-function parseDirectoryListing(value: unknown): DirectoryListing {
+export function parseDirectoryListing(value: unknown): DirectoryListing {
   const listing = recordOf(value);
   if (!listing
     || typeof listing.path !== 'string'
@@ -170,7 +171,7 @@ const SORT_MODES: Record<Exclude<SortMode, 'default'>, (a: DirectoryEntry, b: Di
   'size-asc': (a, b) => (a.size ?? 0) - (b.size ?? 0) || byName(a, b),
 };
 
-const sortEntries = (list: readonly DirectoryEntry[], mode: SortMode): DirectoryEntry[] => {
+export const sortEntries = (list: readonly DirectoryEntry[], mode: SortMode): DirectoryEntry[] => {
   if (mode === 'default') return [...list];
   const within = SORT_MODES[mode];
   return [...list].sort((a, b) => (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || within(a, b));
@@ -205,6 +206,7 @@ export default function FileBrowser({
   projectRoot = null,
   onNavigate,
   onNavigateStart,
+  onListing,
   onOpenDoc,
   onJumpToCwd,
   pendingFile,
@@ -220,6 +222,9 @@ export default function FileBrowser({
   const [dir, setDir] = useState<DirectoryListing | null>(null); // loaded { path, parent, entries }
   const [sort, setSort] = useState<SortMode>(getBrowserSort); // row order (persisted): see SortMode
   const [collapseHidden, setCollapseHidden] = useState<boolean>(getBrowserCollapseHidden); // see isHiddenEntry: off by default
+  useEffect(() => {
+    if (dir && overlayActive) onListing?.(dir);
+  }, [dir, overlayActive, onListing, sort, collapseHidden]);
   const [, setClock] = useState(0); // bumped every minute so the relative "3 分钟前" columns stay true
   const [rootMenuOpen, setRootMenuOpen] = useState(false); // the root-prefix dropdown (~ / tmp / TMPDIR)
   const [err, setErr] = useState('');
@@ -646,7 +651,7 @@ export default function FileBrowser({
       {fileCopy.fallback}
       {!pickMode && progress && (
         <div className="browse-progress">
-          <span className="browse-progress-label">{t('filebrowser.downloading', { name: progress.name })} {progress.percent ?? 0}%</span>
+          <span className="browse-progress-label">{t('filebrowser.downloading', { name: progress.name })} {progress.percent === null ? '…' : progress.percent + '%'}</span>
           <button type="button" className="fontbtn" onClick={() => progress.controller.abort()}>{t('common.cancel')}</button>
           <span className="browse-progress-track">
             <span className="browse-progress-fill" style={{ width: `${progress.percent ?? 0}%` }} />

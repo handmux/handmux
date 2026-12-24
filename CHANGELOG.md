@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- 手机、平板与电脑可自动识别或手动切换。统一侧栏保留项目与独立会话，宽屏支持固定导航、拖动调整 Git、文件和网页工具宽度，以及桌面 PWA 标题栏。
+
 ### Fixed
 
 - 点击「压缩上下文」后，按钮立即显示「压缩中」，修复了 Codex 仍在压缩时按钮提前恢复可用的问题。

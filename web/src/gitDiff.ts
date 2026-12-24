@@ -59,3 +59,26 @@ export function numberHunk(hunk: GitDiffHunk) {
     after: start && line.type !== 'del' ? next++ : null,
   }));
 }
+
+type NumberedLine = ReturnType<typeof numberHunk>[number];
+export interface DiffPair { left: NumberedLine | null; right: NumberedLine | null }
+
+// Unified patches emit the removals for an edit before its additions. Pair
+// them only within that edit so subsequent context always shares one row.
+export function pairDiffLines(lines: readonly NumberedLine[]): DiffPair[] {
+  const rows: DiffPair[] = [];
+  let addition = 0;
+  for (const line of lines) {
+    if (line.type === 'ctx') {
+      rows.push({left: line, right: line});
+      addition = rows.length;
+    } else if (line.type === 'del') {
+      rows.push({left: line, right: null});
+    } else {
+      const row = rows[addition++];
+      if (row) row.right = line;
+      else rows.push({left: null, right: line});
+    }
+  }
+  return rows;
+}

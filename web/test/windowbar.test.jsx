@@ -873,3 +873,76 @@ it('labels unnamed Rex windows and pane metadata without rendering native IDs', 
   fire(named, 'click');
   expect(onSelectWindow).toHaveBeenCalledWith(namedWindow);
 });
+
+describe('desktop WindowBar', () => {
+  let slot;
+  beforeEach(() => {
+    slot = document.createElement('div');
+    slot.id = 'desktop-window-slot';
+    document.body.prepend(slot);
+  });
+
+  afterEach(() => {
+    slot.remove();
+    vi.useRealTimers();
+  });
+
+  it('keeps the same desktop picker in a narrow window and defers pane actions to the workspace', () => {
+    render({ ...base, desktop: true, leading: <button>Home</button>, chatLensEnabled: true });
+    expect(slot.querySelector('.window-picker-trigger').textContent).toContain('main');
+    expect(container.querySelector('.windowbar')).toBeNull();
+    expect(slot.querySelector('.window-lenses,.wt-trigger,.win-new')).toBeNull();
+    render({ ...base, desktop: false });
+    expect(slot.childElementCount).toBe(0);
+    expect(container.querySelectorAll('[data-win]')).toHaveLength(2);
+  });
+
+  it('opens siblings on hover without moving focus and dismisses on leave', () => {
+    vi.useFakeTimers();
+    render({ ...base, desktop: true });
+    const anchor=slot.querySelector('.window-picker');
+    const input=document.createElement('input');
+    document.body.append(input); input.focus();
+    const hover = type => act(() => anchor.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true}), {pointerType:'mouse'})));
+    hover('pointerover');
+    act(()=>vi.advanceTimersByTime(300));
+    expect(slot.querySelectorAll('[data-win]')).toHaveLength(2);
+    expect(document.activeElement).toBe(input);
+    hover('pointerout');
+    act(()=>vi.advanceTimersByTime(320));
+    expect(slot.querySelector('.dd-menu')).toBeNull();
+    input.remove();
+  });
+
+  it('lets the keyboard move from title to sibling and close back to its trigger', () => {
+    render({ ...base, desktop: true });
+    const trigger=slot.querySelector('.window-picker-trigger');
+    trigger.focus();
+    const key=key=>act(()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})));
+    key('ArrowDown');
+    expect(document.activeElement.dataset.win).toBe('@1');
+    key('ArrowDown');
+    expect(document.activeElement.dataset.win).toBe('@2');
+    key('Escape');
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('selects only the clicked sibling', () => {
+    const onSelectWindow = vi.fn();
+    render({ ...base, desktop: true, onSelectWindow });
+    fire(slot.querySelector('.window-picker-trigger'), 'click');
+    fire(slot.querySelector('[data-win="@2"]'), 'click');
+    expect(onSelectWindow).toHaveBeenCalledWith(windows[1]);
+    expect(slot.querySelector('.dd-menu')).toBeNull();
+  });
+
+  it('keeps read-only and chat eligibility boundaries in the title bar', () => {
+    render({ ...base, desktop: true, managementEnabled: false, panes: [], chatLensEnabled: false });
+    fire(slot.querySelector('.window-picker-trigger'), 'click');
+    expect(slot.querySelectorAll('[data-win]')).toHaveLength(2);
+    expect(slot.querySelector('.win-new, .window-picker-manage, .window-lenses, .wt-trigger')).toBeNull();
+    fire(document.body, 'pointerdown');
+    expect(slot.querySelector('.dd-menu')).toBeNull();
+  });
+});

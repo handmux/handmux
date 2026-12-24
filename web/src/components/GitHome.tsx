@@ -14,6 +14,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, GitIcon } f
 export type GitPage = 'home' | 'compare' | 'local';
 
 interface HomeProps {
+  visible?: boolean;
   root: string;
   replaceBinding: (path: string) => void;
   page: GitPage;
@@ -31,7 +32,7 @@ type Bases = Awaited<ReturnType<typeof gitBases>>;
 type Comparison = Awaited<ReturnType<typeof gitCompare>>;
 
 export function GitHome(props: HomeProps) {
-  const {revision} = props;
+  const {revision, visible = true} = props;
   const [failedAt, setFailedAt] = useState(-1);
   const failed = failedAt === revision;
   const [resolved, setResolved] = useState<string | null>(null);
@@ -41,7 +42,7 @@ export function GitHome(props: HomeProps) {
   // A legacy subdirectory binding and a retired worktree inside a parent
   // checkout look identical. Never silently redirect the saved tab.
   useEffect(() => {
-    if (root) return;
+    if (!visible || root) return;
     setResolved(null);
     let live = true;
     gitWorktree(props.root).then(tree => {
@@ -50,7 +51,7 @@ export function GitHome(props: HomeProps) {
       else setFailedAt(revision);
     }).catch(() => { if (live) setFailedAt(revision); });
     return () => { live = false; };
-  }, [props.root, root, revision]);
+  }, [visible, props.root, root, revision]);
   const [trees, setTrees] = useState<GitWorktree[]>([]);
   const [verified, setVerified] = useState(-1);
   const [lostAt, setLostAt] = useState(-1);
@@ -60,14 +61,14 @@ export function GitHome(props: HomeProps) {
   const repo = missing ? root : selected || root;
   useEffect(() => {
     const controller = new AbortController();
-    if (!root) return;
+    if (!visible || !root) return;
     gitWorktrees(root, controller.signal).then(list => {
       if (controller.signal.aborted) return;
       setTrees(list);
       setVerified(revision);
     }).catch(() => { if (!controller.signal.aborted) setFailedAt(revision); });
     return () => controller.abort();
-  }, [root, revision]);
+  }, [visible, root, revision]);
   useEffect(() => {
     if (missing) { setLostAt(revision); select(''); }
     else if (props.page === 'home' && lostAt !== revision) setLostAt(-1);
@@ -120,7 +121,7 @@ function TreeLabel({tree,branch}: {tree:GitWorktree; branch:string}) {
   </span>;
 }
 
-function Repository({repo,trees,failed,verifying,select,refresh,revision,page,navigate,folded,onFold,onCommit,onRead}: RepoProps) {
+function Repository({visible = true,repo,trees,failed,verifying,select,refresh,revision,page,navigate,folded,onFold,onCommit,onRead}: RepoProps) {
   const [branch,setBranch] = useState('');
   const [target,setTarget] = useState('');
   const [summary,setSummary] = useState<Stats | null>(null);
@@ -142,9 +143,11 @@ function Repository({repo,trees,failed,verifying,select,refresh,revision,page,na
   const tree = trees.find(w => w.path === repo);
   const name = current?.name || tree?.branch || tree?.head.slice(0,8) || 'HEAD';
   const key = 'hm.git.base.' + repo;
-  useBackButton(!!picker, () => setPicker(null));
+  useEffect(() => { if (!visible) setPicker(null); }, [visible]);
+  useBackButton(visible && !!picker, () => setPicker(null));
 
   useEffect(() => {
+    if (!visible) return;
     const controller = new AbortController();
     const {signal} = controller;
     setError(false); setBasesFailed(false);
@@ -171,10 +174,10 @@ function Repository({repo,trees,failed,verifying,select,refresh,revision,page,na
       setBases(data.refs.includes(saved) ? {...data,preferred:saved} : data);
     }).catch(() => { if (!signal.aborted) { setBases(null); setBasesFailed(true); } });
     return () => controller.abort();
-  }, [repo,key,revision]);
+  }, [visible,repo,key,revision]);
 
   useEffect(() => {
-    if (!target || !comparing) return;
+    if (!visible || !target || !comparing) return;
     setCompareError('');
     setComparison(null);
     const controller = new AbortController();
@@ -185,7 +188,7 @@ function Repository({repo,trees,failed,verifying,select,refresh,revision,page,na
         ['no common ancestor','ambiguous base','no commits'].includes(reason?.message) ? 'git.noBase' : 'git.compareFailed'));
     });
     return () => controller.abort();
-  }, [repo,target,attempt,revision,comparing]);
+  }, [visible,repo,target,attempt,revision,comparing]);
 
   function openComparison() {
     setTarget(bases?.preferred ?? '');
@@ -278,13 +281,13 @@ function Repository({repo,trees,failed,verifying,select,refresh,revision,page,na
         <button className="git-fold" aria-expanded={!folded[1]} onClick={() => toggle(1)}>
           {folded[1] ? <ChevronRightIcon /> : <ChevronDownIcon />}{t('git.commits')}
         </button>
-        <GitBranches repo={repo} name={name} selected={branch} {...branchList} onRefresh={refresh}
+        {visible && <GitBranches repo={repo} name={name} selected={branch} {...branchList} onRefresh={refresh}
           refreshState={verifying && failed ? 'failed' : verifying || revision !== branchRevision ? 'pending' : 'ready'}
-          onSelect={ref => { setBranch(ref); onFold([folded[0],false]); }} />
+          onSelect={ref => { setBranch(ref); onFold([folded[0],false]); }} />}
       </div>
-      <Commits key={branch} repo={repo} branch={branch} hidden={folded[1]} revision={revision} open={hash => onCommit(repo,hash)} />
+      <Commits visible={visible} key={branch} repo={repo} branch={branch} hidden={folded[1]} revision={revision} open={hash => onCommit(repo,hash)} />
     </div>
-    <ActionSheet open={!!picker} title={picker ? t('git.' + picker) : ''} onClose={() => setPicker(null)}>
+    <ActionSheet open={visible && !!picker} title={picker ? t('git.' + picker) : ''} onClose={() => setPicker(null)}>
       <div className="git-dd-menu">
         {picker === 'trees' && trees.map(w => (
           <button key={w.path} className="git-dd-item git-tree-item" aria-pressed={w.path === repo}
@@ -303,26 +306,30 @@ function Repository({repo,trees,failed,verifying,select,refresh,revision,page,na
   </>;
 }
 
-function Commits({repo,branch,open,revision,hidden}: {repo:string;branch:string;open:(hash:string)=>void;revision:number;hidden:boolean}) {
+function Commits({visible,repo,branch,open,revision,hidden}: {visible:boolean;repo:string;branch:string;open:(hash:string)=>void;revision:number;hidden:boolean}) {
   const [limit,setLimit] = useState(20);
   const [rows,setRows] = useState<GitCommitSummary[] | null>(null);
   const [failed,setFailed] = useState(false);
+  const [retry,setRetry] = useState(0);
   useEffect(() => {
+    if (!visible) return;
     let live = true;
     setFailed(false);
     gitLog(repo,{limit,...(branch ? {ref:branch} : {})}).then(parseGitLog).then(next => {
       if (live) setRows(next);
     }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
-  }, [repo,branch,limit,revision]);
-  const more = rows && rows.length >= limit && limit < 500;
+  }, [visible,repo,branch,limit,revision,retry]);
+  const more = !failed && rows && rows.length >= limit && limit < 500;
   return <div hidden={hidden} className="git-scroll git-history" onScroll={event => {
     const el = event.currentTarget;
     if (more && el.scrollHeight - el.scrollTop - el.clientHeight < 80) setLimit(limit + 20);
   }}>
-    {failed ? <div className="git-error">{t('git.historyFailed')}</div>
-      : !rows ? <div className="git-loading">{t('common.loading')}</div>
-      : !rows.length ? <div className="git-empty">{t('git.noCommits')}</div>
+    {failed && <div className="git-error" role="alert">{t('git.historyFailed')}{' '}
+      <button type="button" className="fontbtn" onClick={() => setRetry(n => n + 1)}>{t('common.retry')}</button>
+    </div>}
+    {!rows ? !failed && <div className="git-loading">{t('common.loading')}</div>
+      : !rows.length ? !failed && <div className="git-empty">{t('git.noCommits')}</div>
       : rows.map(c => <button key={c.hash} className="git-row git-commit-row" onClick={() => open(c.hash)}>
           <span className="git-hash">{c.short}</span>
           <span className="git-commit-main">

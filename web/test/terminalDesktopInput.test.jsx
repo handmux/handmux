@@ -1801,6 +1801,30 @@ describe('desktop terminal input', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it('updates horizontal overflow after a sidebar changes width without a window resize', async () => {
+    const callbacks = new Map();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { this.callback = callback; }
+      observe(element) { callbacks.set(element, this.callback); }
+      disconnect() {}
+    });
+    try {
+      const view = render(<Terminal pane="%1" desktop />);
+      const host = view.container.querySelector('.terminal');
+      const screen = view.container.querySelector('.xterm-screen');
+      screen.getBoundingClientRect = () => ({width:800,height:384,top:0,bottom:384});
+      Object.defineProperty(host, 'clientHeight', {configurable:true,value:384});
+      for (const width of [900,650,900]) {
+        Object.defineProperty(host,'clientWidth',{configurable:true,value:width});
+        await act(async () => {
+          callbacks.get(host)();
+          await new Promise(resolve => setTimeout(resolve,60));
+        });
+        expect(host.classList.contains('terminal--x-overflow')).toBe(width<800);
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('reserves the mobile scrollbar row only while the terminal really overflows', async () => {
     const view = render(<Terminal pane="%1" desktop={false} />);
     const host = view.container.querySelector('.terminal');

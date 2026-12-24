@@ -1,4 +1,6 @@
+import { useNavigationDensity } from './desktopNavigationDensity.js';
 import { useToast } from '../overlays/Toast.js';
+import type { DeviceKind, DeviceMode } from '../desktopInput.js';
 import type { WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, MouseEventHandler, ReactNode, RefObject } from 'react';
@@ -28,11 +30,10 @@ import type {
 } from '../agentIntegrationApi.js';
 
 type DetailPage = 'language' | 'terminalFont' | 'conversationFont' | 'diagnostics'
-  | 'keyboard' | 'transport' | 'tone' | 'feedback' | 'script' | 'devices' | 'deviceHistory';
+  | 'deviceMode' | 'transport' | 'tone' | 'feedback' | 'script' | 'devices' | 'deviceHistory';
 type SettingsPage = 'root' | DetailPage;
 type ChatTone = 'dusk' | 'ink' | 'light';
-type KeyboardMode = 'auto' | 'mobile' | 'desktop';
-const KEYBOARD_MODES: readonly KeyboardMode[] = ['auto', 'mobile', 'desktop'];
+const DEVICE_MODES: readonly DeviceMode[] = ['auto', 'mobile', 'tablet', 'desktop'];
 const TERMINAL_TRANSPORTS: readonly TerminalTransport[] = ['live', 'snapshot'];
 const CHAT_TONES: readonly ChatTone[] = ['dusk', 'ink', 'light'];
 
@@ -75,8 +76,9 @@ export interface SettingsProps {
   onConversationFontSize?: (size: ConversationFontSize) => void;
   conversationAgents?: readonly { id: string; label: string; enabled: boolean; experimental: boolean }[];
   onConversationAgentEnabled?: (agentId: string, enabled: boolean) => void;
-  keyboardMode?: KeyboardMode;
-  onKeyboardMode?: (mode: KeyboardMode) => void;
+  deviceMode?: DeviceMode;
+  detectedDevice?: DeviceKind;
+  onDeviceMode?: (mode: DeviceMode) => void;
   terminalTransport?: TerminalTransport;
   onTerminalTransport?: (mode: TerminalTransport) => void;
   snapshotInterval?: SnapshotInterval;
@@ -100,7 +102,7 @@ const DETAIL_TITLE: Record<DetailPage, string> = {
   language: 'settings.language',
   terminalFont: 'settings.terminal_font_size',
   conversationFont: 'settings.conversation_font_size',
-  keyboard: 'settings.keyboard_mode',
+  deviceMode: 'settings.device_mode',
   transport: 'settings.terminal_transport',
   tone: 'settings.chat_tone',
   feedback: 'settings.feedback',
@@ -110,12 +112,13 @@ const DETAIL_TITLE: Record<DetailPage, string> = {
   deviceHistory: 'devices.historyTitle',
 };
 
-function SettingsHeader({ title, onBack }: { title: string; onBack: () => void }) {
+function SettingsHeader({ title, onBack, close, root }: { title: string; onBack: () => void; close: (() => void) | undefined; root: boolean }) {
   return (
     <header className="settings-page-head">
-      <button type="button" className="settings-page-back" onClick={onBack} aria-label={t('common.back')}>‹</button>
+      {close && root ? <span /> : <button type="button" className="settings-page-back" onClick={onBack} aria-label={t('common.back')}>‹</button>}
       <h1>{title}</h1>
-      <span className="settings-page-head-spacer" aria-hidden="true" />
+      {close ? <button type="button" className="settings-page-back settings-dismiss" onClick={close} aria-label={t('common.close')}>×</button>
+        : <span className="settings-page-head-spacer" aria-hidden="true" />}
     </header>
   );
 }
@@ -377,7 +380,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   chatTone = 'ink', onChatTone = () => {},
   conversationFontSize = DEFAULT_CONVERSATION_FONT_SIZE, onConversationFontSize = () => {},
   conversationAgents = [], onConversationAgentEnabled = () => {},
-  keyboardMode = 'auto', onKeyboardMode = () => {},
+  deviceMode = 'auto', detectedDevice, onDeviceMode = () => {},
   terminalTransport = 'live', onTerminalTransport = () => {},
   snapshotInterval = 1000, onSnapshotInterval = () => {},
   agentIntegrations = null,
@@ -392,6 +395,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   const [voiceFillerFilter, setVoiceFillerFilterState] = useState(getVoiceFillerFilter);
   const [notify, setNotify] = useState(notifyEnabled());
   const [notifyBusy, setNotifyBusy] = useState(false);
+  const density = useNavigationDensity();
   const toast = useToast();
   const [notifyMsg, setNotifyMsg] = useState('');
   const [notifyDisableConfirm, setNotifyDisableConfirm] = useState(false);
@@ -578,6 +582,10 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
     </>
   ) : null;
 
+  const detectedLabel = detectedDevice ? t(`settings.device_mode_${detectedDevice}`) : null;
+  const deviceLabel = t(`settings.device_mode_${deviceMode}`);
+  const device = deviceMode === 'auto' ? detectedDevice : deviceMode;
+  const index = ['general','terminal','chat','agent_integration','notifications','voice','about'];
   const rootContent = (
     <>
       {workspaceProtection?.status === 'degraded' && (
@@ -599,6 +607,9 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         <SettingsNavRow label={t('devices.title')} value={t(isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'devices.protectionEnabled' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'devices.protectionPartial' : 'devices.protectionDisabled')} valueTone={isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'good' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'warn' : 'bad'} onClick={() => openPage('devices')} />
         {onOpenRecovery && <SettingsNavRow label={t('workspace.title')} value={recoveryStatus} onClick={onOpenRecovery} />}
         <SettingsNavRow label={t('settings.language')} value={languageLabel} onClick={() => openPage('language')} />
+        <SettingsNavRow label={t('settings.device_mode')}
+          value={deviceMode === 'auto' && detectedLabel ? `${deviceLabel} · ${detectedLabel}` : deviceLabel}
+          onClick={() => openPage('deviceMode')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings.group_terminal')} footer={t('settings.path_highlight_hint')}>
@@ -606,8 +617,6 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
           onClick={() => openPage('terminalFont')} />
         <SettingsNavRow label={t('settings.terminal_transport')}
           value={t(`settings.terminal_transport_${terminalTransport}`)} onClick={() => openPage('transport')} />
-        <SettingsNavRow label={t('settings.keyboard_mode')} value={t(`settings.keyboard_mode_${keyboardMode}`)}
-          onClick={() => openPage('keyboard')} />
         <SettingsSwitchRow label={t('settings.path_highlight')} checked={docHl}
           onChange={(event) => toggleDocHl(event.target.checked)} />
       </SettingsGroup>
@@ -732,13 +741,21 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         <p>{t('settings.conversation_font_hint')}</p>
       </section>
     ),
-    keyboard: (
+    deviceMode: (
       <>
-        <SettingsChoiceGroup label={t('settings.keyboard_mode')} value={keyboardMode} onChange={onKeyboardMode}
-          options={KEYBOARD_MODES.map((mode) => ({
-            value: mode, label: t(`settings.keyboard_mode_${mode}`),
+        <SettingsChoiceGroup label={t('settings.device_mode')} value={deviceMode} onChange={onDeviceMode}
+          options={DEVICE_MODES.map((mode) => ({
+            value: mode, label: t(`settings.device_mode_${mode}`),
           }))} />
-        <p className="settings-detail-note">{t('settings.keyboard_mode_hint')}</p>
+        {detectedLabel && <p className="settings-detail-note" role="status">
+          {t('settings.device_mode_detected', {device: detectedLabel})}
+        </p>}
+        <p className="settings-detail-note">{t('settings.device_mode_hint')}</p>
+        {device === 'desktop' && <section className="settings-page-group">
+          <h2>{density.label}</h2>
+          <SettingsChoiceGroup label={density.label} value={density.value} onChange={density.change}
+            options={density.options} />
+        </section>}
       </>
     ),
     transport: (
@@ -787,9 +804,20 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   };
 
   return (
-    <div className="settings-page" {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
-      <SettingsHeader title={page === 'root' ? t('settings.title') : t(DETAIL_TITLE[page])}
+    <div className="settings-page" data-device={device} {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
+      <SettingsHeader root={page === 'root'} close={device === 'desktop' ? onClose : undefined} title={page === 'root' ? t('settings.title') : t(DETAIL_TITLE[page])}
         onBack={page === 'root' ? onClose : page === 'deviceHistory' ? () => setPage('devices') : backToRoot} />
+      {(device === 'desktop' || device === 'tablet') && page === 'root' && (
+        <nav className="settings-index" aria-label={t('settings.title')}>
+          {index.map((name, i) => <button type="button" key={name} onClick={() => {
+            const section = bodyRef.current?.querySelectorAll<HTMLElement>('.settings-page-group')[i];
+            if (!section) return;
+            section.tabIndex = -1;
+            section.focus({ preventScroll: true });
+            section.scrollIntoView({ block: 'start' });
+          }}>{t('settings.group_' + name)}</button>)}
+        </nav>
+      )}
       <div ref={bodyRef} className="settings-page-body">
         <main className={`settings-page-content${page === 'root' ? '' : ' detail'}`}>
           {page === 'root' ? rootContent : detailContent[page]}

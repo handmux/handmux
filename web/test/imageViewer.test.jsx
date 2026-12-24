@@ -14,6 +14,15 @@ const btn = (label) => container.querySelector(`.doc-image-zoom button[aria-labe
 const img = () => container.querySelector('img.doc-image');
 
 describe('ImageViewer', () => {
+  it('offers a visible reset and an accessible image action menu', async () => {
+    await render({url:'blob:x',name:'a.png'});
+    click(btn('放大'));
+    click(btn('重置'));
+    expect(container.querySelector('.doc-image-zoom-val').textContent).toBe('100%');
+    click(btn('更多操作'));
+    expect(container.querySelectorAll('.sheet-action')).toHaveLength(2);
+  });
+
   it.each(['AbortError', 'NotAllowedError'])('handles %s from sharing', async name => {
     vi.useFakeTimers();
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new DOMException('private', name));

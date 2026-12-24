@@ -41,6 +41,8 @@ beforeEach(() => {
   root = createRoot(container);
   localStorage.removeItem('handmux.drawer.expanded-sessions');
   localStorage.removeItem('handmux.drawer.expanded-projects');
+  localStorage.removeItem('handmux.drawer.group.projects');
+  localStorage.removeItem('handmux.drawer.group.sessions');
   listProjects.mockReset().mockResolvedValue([]); createProject.mockReset(); renameProject.mockReset(); archiveProject.mockReset(); getProject.mockReset();
   listProjectAgents.mockReset().mockResolvedValue([]); createProjectAgent.mockReset();
   localStorage.removeItem('handmux.drawer.project-order');
@@ -503,6 +505,7 @@ describe('Drawer (bound sessions)', () => {
     });
 
     it('retains details across collapse, incomplete responses and topology errors', async () => {
+      getSessionTopology.mockResolvedValue([{session, windows:[split,shellWindow('@2','other')]}]);
       await render(props);
       await toggle();
       await toggle();
@@ -846,6 +849,116 @@ describe('Drawer (bound sessions)', () => {
     expect(container.querySelectorAll('.session-section-body.is-open')).toHaveLength(before - 1);
   });
 
+  it('keeps the newer mobile Rex hierarchy when an earlier drawer refresh resolves late', async () => {
+    const id = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const session = { id: `rex:s:fixture:${id}`, name: `rex:session:${id}`, backend: 'rex', displayName: 'Work' };
+    const windows = [shellWindow('rex:w:first', 'shell')];
+    getSessions.mockResolvedValue([session]);
+    persistentTopology([{ session, windows }]);
+    const props = { bound: [session.name], currentSessionName: session.name, currentSessionId: session.id,
+      currentWindowId: windows[0].id, currentWindows: windows };
+    await render(props);
+    let finish;
+    getSessionTopology.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render({ ...props, windowOrderVersion: 1 });
+    const updated = [...windows, shellWindow('rex:w:second', 'logs')];
+    await render({ ...props, windowOrderVersion: 1, currentWindows: updated });
+    expect(container.querySelectorAll('.session-window-row')).toHaveLength(2);
+    await act(async () => finish([{ session, windows }]));
+    expect(container.querySelectorAll('.session-window-row')).toHaveLength(2);
+  });
+
+  it('mirrors verified desktop windows without reloading or leaking stale pane targets', async () => {
+    persistentTopology([
+      { session: {id:'$1', name:'main'}, windows: [shellWindow('@1','old'), shellWindow('@2','deleted')] },
+      { session: {id:'$2', name:'server'}, windows: [shellWindow('@4','separate')] },
+    ]);
+    const onSelectSession = vi.fn();
+    const props = {desktopMode:'pinned', currentSessionId:'$1', currentSessionName:'main', currentWindowId:'@1', onSelectSession};
+    await render(props);
+    await waitForSessions();
+    const currentWindows = [shellWindow('@3','added'), shellWindow('@1','renamed')];
+    getSessionTopology.mockClear();
+    getPanes.mockClear();
+    await render({...props,currentWindows});
+    const labels = () => [...container.querySelectorAll('.session-window-label')].map(node => node.textContent);
+    expect(labels()).toEqual(['added','renamed','separate']);
+    expect(getSessionTopology).not.toHaveBeenCalled();
+    expect(getPanes).not.toHaveBeenCalled();
+    await render({...props,currentWindows:[shellWindow('@1','renamed'), shellWindow('@3','split replaced','%99')]});
+    await act(async () => container.querySelector('[data-window-id="@3"]').click());
+    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({
+      window: expect.objectContaining({id:'@3', name:'split replaced'}),
+      windows: [expect.objectContaining({id:'@1'}), expect.objectContaining({id:'@3'})],
+      paneId:'%99', panes:[expect.objectContaining({id:'%99'})],
+    }));
+    // Non-current rows resume normal background pane confirmation on switching away.
+    getPanes.mockImplementation(async id => shellWindow(id,'',id === '@3' ? '%99' : undefined).paneList);
+    await render({...props,currentSessionId:'$3',currentWindows:[shellWindow('@8','wrong session')]});
+    expect(labels()).toEqual(['renamed','split replaced','separate']);
+  });
+
+  it('keeps desktop navigation nonmodal and leaves horizontal gestures to the workspace', async () => {
+    const onOpen = vi.fn();
+    const onClose = vi.fn();
+    const workspace = document.createElement('textarea');
+    document.body.appendChild(workspace);
+    try {
+      workspace.focus();
+      await render({ desktopMode: 'pinned', onOpen, onClose });
+      await waitForSessions();
+      const nav = container.querySelector('#session-drawer');
+      expect(nav.getAttribute('role')).toBe('navigation');
+      expect(document.activeElement).toBe(workspace);
+      expect(container.querySelector('.drawer-backdrop')).toBeNull();
+      await act(async () => {
+        dispatchTouch(nav, 'touchstart', 300, 180);
+        dispatchTouch(window, 'touchmove', 120, 182);
+        dispatchTouch(window, 'touchend');
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      await render({ desktopMode: 'closed', open: false, onOpen, onClose });
+      expect(nav.hasAttribute('inert')).toBe(true);
+      await act(async () => {
+        dispatchTouch(window, 'touchstart', 12, 180);
+        dispatchTouch(window, 'touchmove', 150, 182);
+        dispatchTouch(window, 'touchend');
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+      await render({ onOpen, onClose });
+      expect(nav.hasAttribute('inert')).toBe(false);
+      expect(container.querySelector('.drawer-backdrop.open')).toBeTruthy();
+    } finally { workspace.remove(); }
+  });
+
+  it('rechecks hover dismissal when keyboard focus leaves the navigation', async () => {
+    const onDesktopPointerLeave = vi.fn();
+    await render({ desktopMode: 'peek', onDesktopPointerLeave });
+    await waitForSessions();
+    const [first, second] = container.querySelectorAll('#session-drawer button');
+    first.focus();
+    second.focus();
+    expect(onDesktopPointerLeave).not.toHaveBeenCalled();
+    second.blur();
+    expect(onDesktopPointerLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a desktop peek available until its management sheet is dismissed', async () => {
+    const onDesktopPointerEnter = vi.fn();
+    const onDesktopPointerLeave = vi.fn();
+    await render({ desktopMode: 'peek', onDesktopPointerEnter, onDesktopPointerLeave });
+    await waitForSessions();
+    const nav = container.querySelector('#session-drawer');
+    fireEvent.pointerOver(nav);
+    expect(onDesktopPointerEnter).toHaveBeenCalledTimes(1);
+    await act(async () => nav.querySelector('.session-section-menu').click());
+    fireEvent.pointerOut(nav);
+    expect(onDesktopPointerLeave).not.toHaveBeenCalled();
+    expect(document.querySelector('.settings-subtitle')?.textContent).toBe('main · $1');
+    await act(async () => document.querySelector('.sheet-cancel').click());
+    expect(onDesktopPointerLeave).toHaveBeenCalledTimes(1);
+  });
+
   it('opens from an edge right swipe and closes from an in-drawer left swipe', async () => {
     const onOpen = vi.fn();
     const onClose = vi.fn();
@@ -1146,7 +1259,7 @@ describe('Drawer (bound sessions)', () => {
     const onBind = vi.fn();
     await render({ onBind });
     await act(async () => {
-      container.querySelector('.drawer-bind').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      container.querySelector('.drawer-add-session').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(onBind).toHaveBeenCalled();
   });
@@ -1208,6 +1321,128 @@ describe('Drawer (bound sessions)', () => {
 });
 
 const project = {id:'p1',name:'demo',rootPath:'/repo/demo',version:1};
+describe('Unified navigation', () => {
+  it.each([undefined, 'pinned'])('shows both groups without a switch, keeps selection and callbacks separate (%s)', async desktopMode => {
+    listProjects.mockResolvedValue([project]);
+    persistentTopology([{session:{id:'$1',name:'main'},windows:[shellWindow('@1','shell')]}]);
+    const onSelectProject = vi.fn(), onSelectSession = vi.fn();
+    const props = {desktopMode,bound:['main'],currentSessionName:'main',currentWindowId:'@1',
+      currentProjectId:'p1',onSelectProject,onSelectSession};
+    await render(props);
+    expect(container.querySelector('.project-root-switch')).toBeNull();
+    const headings = () => [...container.querySelectorAll('.drawer-section-heading')].map(node=>node.textContent);
+    expect(headings()).toEqual(['项目1','独立会话1']);
+    const home = container.querySelector('[data-project-id] .session-section-new');
+    const row = container.querySelector('[data-window-id="@1"]');
+    expect(home.getAttribute('aria-current')).toBeNull();
+    expect(row.getAttribute('aria-current')).toBe('page');
+    expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1);
+    await act(async()=>home.click());
+    expect(onSelectProject).toHaveBeenCalledWith(project);
+    await render({...props,rootView:'project'});
+    expect(row.getAttribute('aria-current')).toBeNull();
+    expect(home.getAttribute('aria-current')).toBe('page');
+    expect(container.querySelectorAll('[aria-current=page]')).toHaveLength(1);
+    expect(getSessionTopology).toHaveBeenCalledTimes(1);
+    expect(listProjects).toHaveBeenCalledTimes(1);
+    await act(async()=>row.click());
+    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({window:expect.objectContaining({id:'@1'})}));
+    await render({...props,bound:[]});
+    expect(headings()).toEqual(['项目1']);
+    expect(container.querySelector('.drawer-empty')).toBeNull();
+    expect(container.querySelectorAll('.drawer-bind')).toHaveLength(2);
+  });
+
+  it('counts visible bindings and collapses each group without changing its child preferences', async () => {
+    listProjects.mockResolvedValue([project]);
+    localStorage.setItem('handmux.drawer.expanded-projects', JSON.stringify({p1:false}));
+    localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({main:false}));
+    persistentTopology([{session:{id:'$2',name:'server'},windows:[shellWindow('@2','shell')]}]);
+    await render({});
+    const [projects, sessions] = container.querySelectorAll('.drawer-section-heading button');
+    expect(projects.textContent).toBe('项目1');
+    expect(sessions.textContent).toBe('独立会话2');
+    await act(async () => projects.click());
+    expect(projects.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-project-id]')).toBeNull();
+    expect(container.querySelector('[data-session-name]')).not.toBeNull();
+    await act(async () => sessions.click());
+    expect(container.querySelector('[role=tree]')).toBeNull();
+    await act(async () => projects.click());
+    expect(container.querySelector('[data-project-id] .session-section-title').getAttribute('aria-expanded')).toBe('false');
+    expect(sessions.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => sessions.click());
+    expect(container.querySelector('[data-session-name=main] .session-section-title').getAttribute('aria-expanded')).toBe('false');
+    expect(listProjectAgents).not.toHaveBeenCalled();
+  });
+
+  it('loads counts without child requests when both groups were previously collapsed', async () => {
+    listProjects.mockResolvedValue([project]);
+    localStorage.setItem('handmux.drawer.group.projects', 'collapsed');
+    localStorage.setItem('handmux.drawer.group.sessions', 'collapsed');
+    await render({bound:['main']});
+    expect(container.querySelectorAll('.drawer-section-heading [aria-expanded=false]')).toHaveLength(2);
+    expect(container.querySelector('[role=tree]')).toBeNull();
+    expect(listProjectAgents).not.toHaveBeenCalled();
+    expect(getSessionTopology).not.toHaveBeenCalled();
+    await render({bound:['main'], boundRevealRevision:1});
+    expect(container.querySelector('[data-session-name=main]')).not.toBeNull();
+    expect(container.querySelector('[data-project-id]')).toBeNull();
+  });
+
+  it('hides empty groups without reading their catalogs until needed', async () => {
+    localStorage.removeItem('handmux.drawer.bound-projects');
+    await render({bound:[]});
+    expect(container.querySelector('.drawer-empty').textContent).toBe('还没有项目或会话');
+    expect(container.querySelectorAll('.drawer-section-heading,[role=tree]')).toHaveLength(0);
+    expect(getSessions).not.toHaveBeenCalled();
+    expect(listProjects).not.toHaveBeenCalled();
+    await render({bound:['main']});
+    expect(container.querySelector('.drawer-section-heading').textContent).toBe('独立会话1');
+    expect(container.querySelectorAll('[role=tree]')).toHaveLength(1);
+    await act(async()=>container.querySelector('.drawer-add-project').click());
+    expect(listProjects).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the other group usable while one fails, and preserves focus across width changes', async () => {
+    listProjects.mockRejectedValueOnce(new Error('Project offline')).mockResolvedValue([project]);
+    persistentTopology([{session:{id:'$1',name:'main'},windows:[shellWindow('@1','shell')]}]);
+    const props = {bound:['main'],currentSessionName:'main',currentWindowId:'@1'};
+    await render(props);
+    const row = container.querySelector('[data-window-id="@1"]');
+    row.focus();
+    await render({...props,desktopMode:'pinned'});
+    expect(document.activeElement).toBe(row);
+    expect(container.querySelector('.workspace-load-error').textContent).toContain('Project offline');
+    await act(async()=>container.querySelector('.workspace-load-error button').click());
+    expect(document.activeElement).toBe(row);
+    expect(container.querySelectorAll('.drawer-section-heading')).toHaveLength(2);
+    expect(getSessionTopology).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, 'pinned'])('keeps a single window below its collapsible session (desktopMode=%s)', async (desktopMode) => {
+    const onSelectSession = vi.fn(), onManageWindow = vi.fn(), onNewWindow = vi.fn();
+    const single = shellWindow('@1','shell');
+    persistentTopology([{session:{id:'$1',name:'main'},windows:[single]}]);
+    await render({desktopMode,bound:['main'],rootView:'project',onSelectSession,onNewWindow,onManageWindow});
+    const header = container.querySelector('.session-section-header');
+    expect(header.querySelector('.session-section-title').textContent).toBe('main');
+    const row = container.querySelector('[data-window-id="@1"]');
+    expect(row.querySelector('.session-window-label').textContent).toBe('shell');
+    await act(async()=>header.click());
+    expect(row.tabIndex).toBe(-1);
+    await act(async()=>header.click());
+    expect(row.tabIndex).toBe(0);
+    await act(async()=>header.querySelector('.session-section-new').click());
+    expect(onNewWindow).toHaveBeenCalledWith('main');
+    await act(async()=>row.querySelector('.session-window-menu').click());
+    expect(onManageWindow).toHaveBeenCalledWith('main',single,{id:'$1',name:'main'},[single]);
+    expect(onSelectSession).not.toHaveBeenCalled();
+    await act(async()=>row.click());
+    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({window:single,paneId:'%1'}));
+  });
+});
+
 describe('Drawer projects', () => {
  it('shares section rows and persists whole-row expansion after reload', async () => {
   listProjects.mockResolvedValue([project]); await render({rootView:'project'});
@@ -1217,10 +1452,10 @@ describe('Drawer projects', () => {
   await act(async()=>header.click()); expect(header.getAttribute('aria-expanded')).toBe('false');
   await act(async()=>root.unmount()); root=createRoot(container); await render({rootView:'project'});
   expect(container.querySelector('.session-section-header').getAttribute('aria-expanded')).toBe('false');
-  expect(container.querySelector('.session-section-new')).not.toBeNull();
+  expect(header.querySelector('.session-section-new')).toBeNull();
  });
  it('opens a three-field form and directory choice alone never creates',async()=>{
-  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-add-project').click());
   await act(async()=>container.querySelector('.bind-session-create').click());
   expect(container.querySelector('#project-name')).not.toBeNull();expect(container.querySelector('#project-description')).not.toBeNull();
   await act(async()=>container.querySelector('[aria-label="目录"]').click());
@@ -1242,31 +1477,31 @@ describe('Drawer projects', () => {
  it('preserves both existing and newly created projects when the initial list arrives late', async()=>{
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1','old']));
   let resolve; listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;})); createProject.mockResolvedValue(project);
-  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-add-project').click());
   await pickAndSubmit();
   await act(async()=>resolve([{...project,id:'old',name:'Existing'}]));
-  expect([...container.querySelectorAll('.session-section-label')].map(row=>row.textContent)).toEqual(['demo','Existing']);
+  expect(projectNames()).toEqual(['demo','Existing']);
   expect(container.querySelector('.session-window-list .drawer-empty')).toBeNull();
   const empty = container.querySelector('.session-window-list .session-window-row');
   expect(empty).not.toBeNull(); expect(empty.getAttribute('role')).toBeNull(); expect(empty.hasAttribute('tabindex')).toBe(false);
  });
  it.each(['resolve', 'reject'])('keeps a created project when an older list %ss afterwards', async(outcome)=>{
   let resolve, reject; listProjects.mockImplementationOnce(()=>new Promise((r,j)=>{resolve=r; reject=j;})); createProject.mockResolvedValue(project);
-  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-add-project').click());
   await pickAndSubmit();
   await act(async()=>outcome === 'resolve' ? resolve([]) : reject(new Error('Old list error'))); expect(container.querySelector('.session-section-label')?.textContent).toBe('demo');
  });
  it('creates with basename, retries failures, and selects returned duplicate without extra rows',async()=>{
   createProject.mockRejectedValueOnce(new Error('Disk full')).mockResolvedValue(project);
-  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-add-project').click());
   const pick=()=>pickAndSubmit();
   await pick(); expect(container.querySelector('[role="dialog"]').textContent).toContain('Disk full');
   await pick(); expect(createProject).toHaveBeenLastCalledWith('demo','/repo/demo/',{reuseExisting:true,description:''});
   expect(container.querySelector('[role="dialog"]')).toBeNull();
-  await act(async()=>container.querySelector('.drawer-bind').click()); await pick();
-  expect(container.querySelectorAll('.session-section')).toHaveLength(1);
+  await act(async()=>container.querySelector('.drawer-add-project').click()); await pick();
+  expect(projectNames()).toEqual(['demo']);
   listProjects.mockRejectedValueOnce(new Error('Refresh failed'));
-  await render({rootView:'session'}); await render({rootView:'project'});
+  await render({rootView:'project',open:false}); await render({rootView:'project'});
   expect(container.textContent).toContain('Refresh failed');
   expect(container.querySelector('.session-section-label').textContent).toBe('demo');
  });
@@ -1314,15 +1549,15 @@ describe('project row menu',()=>{
   localStorage.setItem('handmux.drawer.bound-projects','{broken');
   vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('Storage unavailable');});
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});expect(projectNames()).toEqual([]);
-  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
   expect(projectNames()).toEqual(['demo']);await projectMenu();expect(container.querySelector('.sheet-row')).toBeNull();await act(async()=>container.querySelector('.sheet-cancel').click());
-  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
   await projectMenu();await clickAction('后移');expect(projectNames()).toEqual(['Other','demo']);
  });
  it('renames Chinese names and preserves ordering when stale GET finishes',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
-  await render({rootView:'session'});await render({rootView:'project'});
+  await render({rootView:'project',open:false});await render({rootView:'project'});
   renameProject.mockResolvedValue({...project,name:'研发 项目',version:2});await projectMenu();await renameTo('研发 项目');
   expect(renameProject).toHaveBeenCalledWith('p1','研发 项目',1);
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['研发 项目','Other']);
@@ -1333,7 +1568,7 @@ describe('project row menu',()=>{
   renameProject.mockResolvedValue({...project,name:'Renamed',version:2});
   await projectMenu(); await renameTo('Renamed');
   expect(projectNames()).toEqual(['Renamed','Other']);
-  await render({rootView:'session'});
+  await render({rootView:'project',open:false});
   listProjects.mockResolvedValue([secondProject]);
   await render({rootView:'project'});
   expect(projectNames()).toEqual(['Other']);
@@ -1354,7 +1589,7 @@ describe('project row menu',()=>{
   await act(async()=>resolve([project,secondProject]));
   expect(projectNames()).toEqual(['Other']);
   listProjects.mockReturnValueOnce(new Promise(()=>{}));
-  await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());
   expect(container.querySelector('.bind-session-list .bind-session-row')).toBeNull();
  });
  it('ignores a late rename after archival in another tab, including the available-project sheet',async()=>{
@@ -1368,7 +1603,7 @@ describe('project row menu',()=>{
   await act(async()=>resolve({...project,name:'Renamed',version:2}));
   expect(projectNames()).toEqual(['Other']);
   listProjects.mockReturnValueOnce(new Promise(()=>{}));
-  await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());
   expect(container.textContent).not.toContain('Renamed');
   expect(container.querySelector('.bind-session-list .bind-session-row')).toBeNull();
  });
@@ -1382,11 +1617,11 @@ describe('project row menu',()=>{
  });
  it('local unbind cannot be resurrected by an older catalog response',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
-  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'project',open:false});await render({rootView:'project'});
   await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual(['Other']);expect(archiveProject).not.toHaveBeenCalled();
   expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已从本机移除');
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
-  await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list').textContent).toContain('demo');
+  await act(async()=>container.querySelector('.drawer-add-project').click());expect(container.querySelector('.bind-session-list').textContent).toContain('demo');
  });
 });
 
@@ -1399,7 +1634,7 @@ describe('project menu history and initial order',()=>{
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p2','p1']));
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
   const created={...project,id:'p3',name:'New'};createProject.mockResolvedValue(created);
-  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());await pickAndSubmit();
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-add-project').click());await pickAndSubmit();
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other','demo','New']);
   await act(async()=>root.unmount());root=createRoot(container);listProjects.mockResolvedValue([project,secondProject,created]);
   await render({rootView:'project'});expect(projectNames()).toEqual(['Other','demo','New']);
@@ -1440,11 +1675,11 @@ describe('device project bindings',()=>{
  it('binds an available shared project without a server mutation and persists the stable id',async()=>{
   pushBindings.reportBound.mockClear();
   localStorage.removeItem('handmux.drawer.bound-projects');listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
-  await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());
   await act(async()=>[...container.querySelectorAll('.bind-session-row')].find(button=>button.textContent.includes('demo')).click());
   expect(projectNames()).toEqual(['demo']);expect(createProject).not.toHaveBeenCalled();expect(renameProject).not.toHaveBeenCalled();expect(archiveProject).not.toHaveBeenCalled();
   await act(async()=>root.unmount());root=createRoot(container);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
-  await act(async()=>container.querySelector('.drawer-bind').click());expect([...container.querySelectorAll('.bind-session-list .bind-session-row')].map(button=>button.textContent)).toEqual(['Other']);
+  await act(async()=>container.querySelector('.drawer-add-project').click());expect([...container.querySelectorAll('.bind-session-list .bind-session-row')].map(button=>button.textContent)).toEqual(['Other']);
  });
  it('only reports a project storage failure after a user changes device bindings',async()=>{
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));
@@ -1470,7 +1705,7 @@ describe('device project bindings',()=>{
   expect(archiveProject).not.toHaveBeenCalled();const thisDeviceStorage=localStorage.getItem('handmux.drawer.bound-projects');
   await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',otherDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
   await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',thisDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual([]);
-  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
+  await act(async()=>container.querySelector('.drawer-add-project').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
   expect(projectNames()).toEqual(['demo']);expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p1']);expect(createProject).not.toHaveBeenCalled();expect(pushBindings.reportBound).toHaveBeenCalled();
  });
 });
@@ -1478,9 +1713,9 @@ describe('device project bindings',()=>{
 describe('shared catalog request ownership',()=>{
  it('shows a retryable catalog error after creation succeeds before the initial GET fails',async()=>{
   localStorage.removeItem('handmux.drawer.bound-projects');let reject;listProjects.mockImplementationOnce(()=>new Promise((_,r)=>{reject=r;}));createProject.mockResolvedValue(project);
-  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());await pickAndSubmit();
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-add-project').click());await pickAndSubmit();
   await act(async()=>reject(new Error('Catalog unavailable; retry')));expect(projectNames()).toEqual(['demo']);
-  await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-sheet [role="alert"]').textContent).toContain('Catalog unavailable');
+  await act(async()=>container.querySelector('.drawer-add-project').click());expect(container.querySelector('.bind-session-sheet [role="alert"]').textContent).toContain('Catalog unavailable');
   expect(container.querySelector('.bind-session-empty')).toBeNull();listProjects.mockResolvedValue([project,secondProject]);
   await act(async()=>container.querySelector('.bind-session-sheet [role="alert"] button').click());expect(container.querySelector('.bind-session-list').textContent).toContain('Other');
  });
@@ -1516,13 +1751,13 @@ describe('shared project deletion',()=>{
   expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();
   expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将停止项目内所有 Agent 并关闭所有项目终端，保留文件和代码。');
   await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
-  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'project',open:false});await render({rootView:'project'});
   archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
   await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1,{closeSessions:true});
   expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p2']);
   expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已删除');
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
-  listProjects.mockResolvedValue([secondProject]);await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list')).toBeNull();expect(container.textContent).not.toContain('demo');
+  listProjects.mockResolvedValue([secondProject]);await act(async()=>container.querySelector('.drawer-add-project').click());expect(container.querySelector('.bind-session-list')).toBeNull();expect(container.textContent).not.toContain('demo');
  });
  it('guards repeated confirm and busy Back while preserving the main and parent Drawer',async()=>{
   vi.spyOn(history,'back').mockImplementation(()=>{});const forward=vi.spyOn(history,'forward').mockImplementation(()=>{});const parentClose=vi.fn();
@@ -1577,10 +1812,9 @@ describe('project persistent Agent rows',()=>{
   await act(async()=>row.querySelector('.session-window-menu').click());
   expect(onManageProjectAgent).toHaveBeenCalledWith(project,role,[role],[]);expect(onSelectProjectAgent).toHaveBeenCalledTimes(1);expect(onSelectSession).not.toHaveBeenCalled();
  });
- it('uses the terminal plus button style, preserves collapse and creates then reveals the saved role',async()=>{
+ it('keeps the project collapsed while creating from More, then reveals the saved role',async()=>{
   listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue({...role,agentId:'future'});
-  await render({rootView:'project'});const section=container.querySelector('[data-project-id="p1"]');const plus=section.querySelector('.session-section-new');expect(plus).not.toBeNull();
-  await act(async()=>plus.click());expect(section.querySelector('.session-section-title').getAttribute('aria-expanded')).toBe('false');
+  await render({rootView:'project'});const section=container.querySelector('[data-project-id="p1"]');await projectMenu();await clickAction('新建 Agent');expect(section.querySelector('.session-section-title').getAttribute('aria-expanded')).toBe('false');
   fireEvent.change(container.querySelector('#project-agent-name'),{target:{value:'研发'}});await act(async()=>container.querySelector('[aria-label="Agent 类型"]').click());
   await act(async()=>container.querySelector('[role="option"][aria-selected="false"]:last-child').click());
   await act(async()=>container.querySelector('.bind-confirm').click());expect(container.querySelector('[role="dialog"]')).toBeNull();
@@ -1589,7 +1823,7 @@ describe('project persistent Agent rows',()=>{
  });
  it('retains roles with actionable refresh error and shows unavailable count on failure',async()=>{
   listProjects.mockResolvedValue([project]);listProjectAgents.mockResolvedValue([role]);await render({rootView:'project'});
-  listProjectAgents.mockRejectedValue(new Error('Roles offline; retry'));await render({rootView:'session'});await render({rootView:'project'});
+  listProjectAgents.mockRejectedValue(new Error('Roles offline; retry'));await render({rootView:'project',open:false});await render({rootView:'project'});
   expect(container.querySelector('[data-project-agent-id]').textContent).toContain('研发');expect(container.textContent).toContain('Roles offline');
   await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent — · 终端 0');
  });

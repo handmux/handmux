@@ -31,11 +31,19 @@ it('retains a known target on read failure and exposes retry without replaying s
  expect(result.current.runtime?.target?.paneId).toBe('%1');expect(result.current.error).toBeTruthy();expect(api.startProjectAgent).not.toHaveBeenCalled();
 });
 
-it('composes role entry into the one shared surface and keeps drawer and main perspective together',()=>{
- const app=readFileSync('src/App.tsx','utf8');
+it('composes direct drawer entries into one shared surface and activates restoration synchronously',()=>{
+ const app = [
+   'App.tsx', 'app/useExitGuard.ts', 'workspace/WorkspaceDrawer.tsx',
+   'workspace/useRestorePerspective.ts', 'workspace/WorkspaceContent.tsx',
+  'features/conversation/ConversationPane.tsx', 'features/conversation/ConversationDock.tsx',
+  'features/session/SessionWindowBar.tsx',
+   'features/project/useProjectEntry.ts', 'features/project/useProjectOpening.ts',
+   'features/project/useTerminalOpening.ts', 'features/conversation/useConversationAccess.ts',
+ ].map(file => readFileSync('src/' + file, 'utf8')).join('\n');
  expect(app).toContain('onSelectProjectAgent=');expect(app).toContain('useExitConfirm(!needToken');
  expect(app.match(/<AgentConversationView\b/g)).toHaveLength(1);expect(app.match(/<AgentConversationComposer\b/g)).toHaveLength(1);
- // Both real Drawer handlers enter the same synchronous restoration wrapper, not drawer-only state.
+ expect(app).toContain('onSelectSession=');
+ expect(app).toContain('onSelectProjectTerminal=');
  const ast=ts.createSourceFile('App.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const callbacks=new Map<string,ts.ArrowFunction>();const drawerSwitches:string[]=[];
  const visit=(node:ts.Node):void=>{
@@ -48,13 +56,7 @@ it('composes role entry into the one shared surface and keeps drawer and main pe
    drawerSwitches.push(node.initializer.expression.body.getText(ast));
   ts.forEachChild(node,visit);
  };visit(ast);
- expect(drawerSwitches).toEqual(["switchPerspective('project')","switchPerspective('session')"]);
- const switchBody=callbacks.get('switchPerspective')?.body;
- expect(switchBody&&ts.isBlock(switchBody)).toBe(true);
- if(!switchBody||!ts.isBlock(switchBody))throw new Error('missing perspective switch body');
- expect(callbacks.get('switchPerspective')?.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.AsyncKeyword)??false).toBe(false);
- expect(switchBody.statements.slice(0,2).map(statement=>statement.getText(ast).replace(/\s/g,'')))
-  .toEqual(['if(perspectiveRef.current===view)return;','voidrestorePerspective(view);']);
+ expect(drawerSwitches).toEqual([]);
  const restoreBody=callbacks.get('restorePerspective')?.body;
  expect(restoreBody&&ts.isBlock(restoreBody)).toBe(true);
  if(!restoreBody||!ts.isBlock(restoreBody))throw new Error('missing perspective restore body');

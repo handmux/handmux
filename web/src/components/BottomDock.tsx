@@ -1,3 +1,4 @@
+import { IdeaButton } from '../features/ideas/IdeaButton.js';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { isImeKey } from '../keyboardEvent.js';
 import type {
@@ -59,6 +60,9 @@ export interface BottomDockProps {
   micAvailable?: boolean;
   voiceMode?: AsrMode;
   desktopUnified?: boolean;
+  draftKey?: string;
+  onDraftSubmitted?: () => void;
+  onDraftDismiss?: () => void;
   terminalFocused?: boolean;
   onReturnToTerminal?: () => void;
   onLeaveTerminal?: () => void;
@@ -66,6 +70,7 @@ export interface BottomDockProps {
 
 export interface BottomDockHandle {
   fill(text: string): void;
+  insert?(text: string): boolean;
   keepKeyboardForGesture(): boolean;
   hideKeyboard(): void;
   composerFocused(): boolean;
@@ -190,7 +195,7 @@ function BottomDock({
   pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
-  desktopUnified = false, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
+  desktopUnified = false, draftKey, onDraftSubmitted, onDraftDismiss, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
 }: BottomDockProps, fwdRef: ForwardedRef<BottomDockHandle>) {
   // Preserve the input DOM while live authority is rechecked. Each revoke/regrant or
   // carrier change invalidates callbacks, native picker returns and queued upload files.
@@ -216,13 +221,18 @@ function BottomDock({
   // The composer restores its unsent draft across an app exit/kill: seeded from storage, mirrored on
   // every change (send/fill set '' → the stored draft clears with it). The mount-time autoGrow +
   // pager ResizeObserver below already size a restored multi-line draft correctly.
-  const [value, setValue] = useState(() => getChatDraft());
+  const [value, setValue] = useState(() => draftKey ? localStorage.getItem(draftKey) ?? '' : getChatDraft());
   const [submitting, setSubmitting] = useState(false);
   const submitInFlightRef = useRef(false);
-  useEffect(() => { setChatDraft(value); }, [value]);
+  useEffect(() => {
+    if (!draftKey) setChatDraft(value);
+    else if (value) localStorage.setItem(draftKey, value);
+    else localStorage.removeItem(draftKey);
+  }, [value, draftKey]);
   const [multi, setMulti] = useState(false); // composer grew past one line → full-width text, mic/send overlay bottom-right
   const [crowd, setCrowd] = useState(false); // last text line would run under the overlaid buttons → reserve a bottom strip
   const [panelOpen, setPanelOpen] = useState(false);
+  useLayoutEffect(() => { setPanelOpen(false); }, [accessOwner]);
   const serverShortcuts: ServerShortcuts = shortcuts ?? DEFAULT_SERVER_SHORTCUTS;
   // The chat page's horizontal quick-command bar reads the agent 常用 list plus its device-local layout.
   const [favs, setFavs] = useState<ShortcutItem[]>(() => loadFavs('agent'));
@@ -828,6 +838,11 @@ function BottomDock({
       if (enter) onSent?.(text);
       else onSent?.(text, false); // record the sent command (App pushes it into the session's recent list)
       setValue('');
+      if (onDraftSubmitted) {
+        if (draftKey) localStorage.removeItem(draftKey);
+        onDraftSubmitted();
+        return;
+      }
       requestAnimationFrame(() => {
         if (!isAccessCurrent(accessOwner)) return;
         autoGrow(ref.current); // shrink back to one line once cleared
@@ -894,7 +909,8 @@ function BottomDock({
     if (event.key === 'Escape') {
       event.preventDefault();
       ref.current?.blur();
-      onReturnToTerminal?.();
+      if (onDraftDismiss) onDraftDismiss();
+      else onReturnToTerminal?.();
       return;
     }
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -920,20 +936,30 @@ function BottomDock({
 
   // Pick a command from the panel: fill the box (never send), close the panel, refocus so the user
   // can edit before submitting.
-  const pick = (cmd: string): void => {
+  const pick = (cmd: string): boolean => {
+    const field = ref.current;
+    if (!field || !isAccessCurrent(accessOwner) || submitInFlightRef.current || recording) return false;
+    const { value: draft, selectionStart, selectionEnd } = field;
+    const cursor = selectionStart + cmd.length;
     overlayOwnerRef.current = null;
-    setValue(cmd);
+    if (pageIndexRef.current === 0) setModeRef.current('agent');
+    setValue(draft.slice(0, selectionStart) + cmd + draft.slice(selectionEnd));
     setPanelOpen(false);
-    requestAnimationFrame(() => { ref.current?.focus(); autoGrow(ref.current); });
+    requestAnimationFrame(() => {
+      if (!isAccessCurrent(accessOwner) || ref.current !== field) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(cursor, cursor);
+      autoGrow(field);
+    });
+    return true;
   };
 
-  // Tap a fav → send it (type + Enter, reusing the send path). Long-press (double-tap for now) → fill.
   const sendFav = async (text: string): Promise<void> => {
     if (!isAccessCurrent(accessOwner) || !pane) return;
     try { await sendText(pane, text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
     catch (error) { reportInputError(error); }
   };
-  const fillFav = (text: string): void => pick(text);
+
 
   // Explicit key/text items share one dispatcher in both modes. Text items decide whether a tap also
   // presses Enter; old implicit ESC/Tab favorites were converted to key items by the v6→v7 migration.
@@ -960,7 +986,7 @@ function BottomDock({
   // single tap on the terminal dismisses the keyboard (blur whichever field — command capture or composer —
   // currently holds it; a no-op when it's already down). Kept synchronous inside the tap gesture.
   useImperativeHandle(fwdRef, () => ({
-    fill: pick,
+    fill: pick, insert: pick,
     keepKeyboardForGesture: () => {
       const active = document.activeElement;
       const keyboardOpen = physicalKeyboardUp()
@@ -976,8 +1002,12 @@ function BottomDock({
       if (a instanceof HTMLElement && (a === cmdRef.current || a === ref.current)) a.blur();
     },
     composerFocused: () => document.activeElement === ref.current,
-    focusComposer: () => ref.current?.focus({ preventScroll: true }),
-  }), []);
+    focusComposer: () => {
+      // A tablet keyboard shortcut can arrive while the touch dock shows command keys.
+      if (pageIndexRef.current === 0) setModeRef.current('agent');
+      ref.current?.focus({ preventScroll: true });
+    },
+  }), [accessOwner, recording]);
 
   // After an upload, append the uploaded files' absolute paths to the box. The caller decides whether
   // insertion also focuses the composer: mobile keeps typing there; desktop restores the picker owner.
@@ -1176,6 +1206,7 @@ function BottomDock({
                   文字随状态变);右=一排可横滑的、你自己的命令(命令模式独立一份),点=输入终端+回车,末尾 ＋ 增删。 */}
               <div className="quick-bar">
                 <div className="quick-fixed">
+                  <IdeaButton />
                   <button type="button" className="quick-fix quick-fix-kbd"
                     aria-pressed={keyboardUp} aria-label={keyboardUp ? t('dock.kbdHide') : t('dock.kbdShow')}
                     onPointerDown={keepFocus} onClick={toggleKeyboard}>
@@ -1213,6 +1244,7 @@ function BottomDock({
                   的自定义 vibe 命令(点即发送;ESC 发按键、其余打字+回车)。固定项与命令 chip 样式刻意区分。 */}
               <div className="quick-bar">
                 <div className="quick-fixed">
+                  <IdeaButton />
                   <button type="button" className="quick-fix" aria-label={t('dock.attach')}
                     disabled={!accessOwner.allowed || (!!upload && !upload.error)}
                     onClick={() => {
@@ -1235,7 +1267,7 @@ function BottomDock({
                       text). A key fav has nothing to edit, so it has no hold. */}
                   {chatShortcuts.map((f, i) => (
                     <HoldButton key={`${pane}:${shortcutIdentity(f)}:${i}`}
-                      className={`quick-cmd qc-${f.kind === 'key' ? 'esc' : chipTint(f.text)}`}
+                      data-direct={f.kind !== 'key' && f.enter || undefined} className={`quick-cmd qc-${f.kind === 'key' ? 'esc' : chipTint(f.text)}`}
                       onTap={() => runShortcut(f)} {...holdProps(f)}>
                       {favLabel(f)}</HoldButton>
                   ))}
@@ -1351,7 +1383,7 @@ function BottomDock({
       <FavDrawer open={panelOpen} mode={mode} recent={recent} historyOnly
         {...(onRemoveRecent ? { onDelete: onRemoveRecent } : {})}
         onSend={(text) => { closeOverlay(setPanelOpen); sendFav(text); }}
-        onFill={(text) => { setPanelOpen(false); fillFav(text); }}
+        onFill={pick}
         onClose={() => closeOverlay(setPanelOpen)} />
       {/* Command-mode saved-command editor (opened by the ⚙ in the command quick-bar): two list sections
           (global + this window) over one add row whose 命令/按键 tab picks what you add. Mounted only while

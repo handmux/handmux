@@ -1,0 +1,45 @@
+#desktop-window-slot .windowbar {
+  --win-row-h: var(--toolbar-target);
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  font-size: 14px;
+}
+#desktop-window-slot .window-path-divider { width: 14px; height: 14px; flex: none; color: #969ba6; }
+#desktop-window-slot .window-picker { position: relative; min-width: 0; max-width: 260px; }
+#desktop-window-slot .window-picker-trigger,
+#desktop-window-slot .window-picker-manage,
+#desktop-window-slot .win-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  border: 0;
+  border-radius: 9px;
+  padding: 0 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  touch-action: manipulation;
+}
+#desktop-window-slot .window-picker-trigger { max-width: 100%; gap: 6px; font-weight: 600; }
+#desktop-window-slot .window-picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#desktop-window-slot .window-picker .dd-menu { width: min(320px, calc(100vw - 16px)); max-height: min(480px, 70dvh); overflow-y: auto; }
+#desktop-window-slot .window-picker-row { display: flex; align-items: center; }
+#desktop-window-slot .window-picker-row .win-tab { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; }
+#desktop-window-slot .window-picker-row .win-title { min-width: 0; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
+#desktop-window-slot .window-picker-row .wt-name { white-space: normal; max-width: none; }
+#desktop-window-slot .window-picker-row .active { color: var(--blue); }
+#desktop-window-slot .window-picker-manage { font-size: 18px; color: #bfc3cd; }
+#desktop-window-slot button:is(:hover, [aria-expanded=true]) { background: #ffffff0d; }
+#desktop-window-slot .window-picker-trigger :is(svg,.nav-mark) { flex: none; }
+.app[data-device="desktop"]:not(.desktop-layout) .topbar-title { flex: 0 1 auto; max-width: 22vw; }
+@media (max-width: 580px) {
+  .app[data-device="desktop"] .topbar { gap: 1px; }
+  .app[data-device="desktop"] .topbar-title { max-width: 14vw; }
+  #desktop-window-slot .window-picker .dd-menu { position: fixed; inset: 46px 8px auto auto; }
+  #desktop-window-slot .window-picker-trigger { gap: 3px; padding: 0 2px; }
+  #desktop-window-slot .window-picker-trigger > :first-child,
+  #desktop-window-slot .window-path-divider { display: none; }
+}

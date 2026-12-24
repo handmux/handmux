@@ -1,68 +1,48 @@
-import { describe, expect, it } from 'vitest';
-import {
-  getKeyboardMode,
-  isDesktopInputEnvironment,
-  keyboardModeUsesDesktop,
-  setKeyboardMode,
-  type DesktopInputEnvironmentOptions,
-} from '../src/desktopInput.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { detectDevice, getDeviceMode, setDeviceMode } from '../src/desktopInput.js';
 import {
   isBrowserFunctionKey,
   isDraftShortcut,
   shouldRouteTerminalPageKey,
 } from '../src/terminalPageKeyboard.js';
 
-const base: DesktopInputEnvironmentOptions = {
-  ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
-  platform: 'MacIntel',
-  maxTouchPoints: 0,
-  mobileHint: false,
-  finePointer: true,
-  hover: true,
-};
-
-describe('isDesktopInputEnvironment', () => {
-  it('accepts desktop Mac/Windows/Linux even when the viewport is narrow', () => {
-    expect(isDesktopInputEnvironment(base)).toBe(true);
-    expect(isDesktopInputEnvironment({ ...base, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' })).toBe(true);
-    expect(isDesktopInputEnvironment({ ...base, ua: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64' })).toBe(true);
+describe('device detection', () => {
+  it.each([
+    ['MacIntel', 'Macintosh', 0, 'desktop'],
+    ['Win32', 'Windows NT 10.0', 10, 'desktop'],
+    ['Linux x86_64', 'X11', 0, 'desktop'],
+    ['iPhone', 'iPhone OS 18', 5, 'mobile'],
+    ['Linux armv8l', 'Linux Android 15 Mobile Safari', 5, 'mobile'],
+    ['Linux armv8l', 'Linux Android 15 Safari', 5, 'tablet'],
+    ['iPad', 'iPad OS 18', 5, 'tablet'],
+    ['MacIntel', 'Macintosh', 5, 'tablet'],
+    ['', '', 0, 'mobile'],
+  ] as const)('classifies %s / %s with %i touch points as %s', (platform,userAgent,maxTouchPoints,expected) => {
+    expect(detectDevice({platform,userAgent,maxTouchPoints})).toBe(expected);
   });
 
-  it('keeps iPhone, Android, and iPadOS-on-Mac-UA on the mobile path', () => {
-    expect(isDesktopInputEnvironment({ ...base, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)', platform: 'iPhone' })).toBe(false);
-    expect(isDesktopInputEnvironment({ ...base, ua: 'Mozilla/5.0 (Linux; Android 15)', platform: 'Linux armv8l' })).toBe(false);
-    expect(isDesktopInputEnvironment({ ...base, platform: 'MacIntel', maxTouchPoints: 5 })).toBe(false);
-  });
-
-  it('fails closed without a fine pointer and hover', () => {
-    expect(isDesktopInputEnvironment({ ...base, finePointer: false })).toBe(false);
-    expect(isDesktopInputEnvironment({ ...base, hover: false })).toBe(false);
+  it('respects a phone client hint when the UA is reduced', () => {
+    expect(detectDevice({platform:'Linux', userAgent:'Android', maxTouchPoints:5, userAgentData:{mobile:true}})).toBe('mobile');
   });
 });
 
-describe('keyboard mode preference', () => {
-  const storage = () => {
-    const values = new Map<string, string>();
-    return {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => values.set(key, value),
-    };
-  };
-
-  it('defaults invalid or missing preferences to auto and persists valid choices', () => {
-    const store = storage();
-    expect(getKeyboardMode(store)).toBe('auto');
-    store.setItem('tw_keyboard_mode', 'other');
-    expect(getKeyboardMode(store)).toBe('auto');
-    setKeyboardMode('mobile', store);
-    expect(getKeyboardMode(store)).toBe('mobile');
+describe('device preference', () => {
+  afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); });
+  it.each(['auto','desktop','mobile'] as const)('keeps the existing %s preference', mode => {
+    localStorage.setItem('tw_keyboard_mode', mode);
+    expect(getDeviceMode()).toBe(mode);
+    setDeviceMode('tablet');
+    expect(getDeviceMode()).toBe('tablet');
+    setDeviceMode('auto');
+    expect(getDeviceMode()).toBe('auto');
   });
-
-  it('lets mobile and desktop override detection while auto keeps detection', () => {
-    expect(keyboardModeUsesDesktop('mobile', true)).toBe(false);
-    expect(keyboardModeUsesDesktop('desktop', false)).toBe(true);
-    expect(keyboardModeUsesDesktop('auto', true)).toBe(true);
-    expect(keyboardModeUsesDesktop('auto', false)).toBe(false);
+  it('defaults safely when preferences are missing, invalid or inaccessible', () => {
+    expect(getDeviceMode()).toBe('auto');
+    localStorage.setItem('tw_keyboard_mode', 'other');
+    expect(getDeviceMode()).toBe('auto');
+    vi.stubGlobal('localStorage', undefined);
+    expect(getDeviceMode()).toBe('auto');
+    expect(() => setDeviceMode('desktop')).not.toThrow();
   });
 });
 
@@ -77,6 +57,15 @@ describe('desktop terminal page keyboard routing', () => {
     expect(shouldRouteTerminalPageKey({ target: document.body })).toBe(true);
     expect(shouldRouteTerminalPageKey({ target: editor })).toBe(false);
     expect(shouldRouteTerminalPageKey({ target: helper })).toBe(false);
+  });
+
+  it('leaves tool interaction keys in the split view even without desktop navigation', () => {
+    const app = document.createElement('div');
+    app.className = 'app';
+    app.innerHTML = '<header class="topbar"><button></button></header><div class="desktop-tool-divider"></div><div class="desktop-tool-sheet"></div>';
+    expect(shouldRouteTerminalPageKey({key:'Enter', target:app.querySelector('button')})).toBe(false);
+    expect(shouldRouteTerminalPageKey({key:'ArrowLeft', target:app.querySelector('.desktop-tool-divider')})).toBe(false);
+    expect(shouldRouteTerminalPageKey({key:'Escape', target:app.querySelector('.desktop-tool-sheet')})).toBe(false);
   });
 
   it('recognizes the draft shortcut and reserves browser function keys', () => {

@@ -20,7 +20,7 @@ export interface FavDrawerProps {
 // Bottom drawer. Two shapes:
 //  • default — the 常用 editor for the current mode (reply chips + command rows + add/delete).
 //  • historyOnly — REAL history: just the list of things sent through the composer (recent), tap to
-//    re-send / double-tap to fill. No 常用 (those live in the chat page's quick-command strip now).
+//    insert, or execute explicitly. No 常用 (those live in the chat page's quick-command strip now).
 export default function FavDrawer({
   open,
   mode,
@@ -60,7 +60,7 @@ export default function FavDrawer({
   return (
     <>
       <div className="cmd-backdrop" onClick={onClose} />
-      <div className={`cmd-panel${historyOnly ? ' history' : ''}`} role="dialog" aria-label={t('fav.title')}>
+      <div className={`cmd-panel${historyOnly ? ' history' : ''}`} role="dialog" aria-label={t(historyOnly ? 'dock.history' : 'fav.title')}>
         <div className="cmd-head">
           <span className="cmd-title">{historyOnly ? t('dock.history') : t('fav.title')}</span>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
@@ -83,7 +83,8 @@ export default function FavDrawer({
           ))}
           {recent.map((cmd) => (
             <div key={`r:${cmd}`} className="cmd-row">
-              <span className="cmd-text" onClick={() => onSend(cmd)} onDoubleClick={() => onFill(cmd)}>{cmd}</span>
+              <button type="button" className="cmd-text" onClick={() => onFill(cmd)}>{cmd}</button>
+              <button type="button" className="cmd-execute" onClick={() => onSend(cmd)}>{t('history.run')}</button>
               <button className="cmd-copy" onClick={() => void copy(cmd, cmd)} aria-label={t(copied === cmd ? 'common.copied' : 'common.copy')}>{copied === cmd ? <CheckIcon /> : <CopyIcon />}</button>
               {onDelete && (
                 <button className="cmd-del" onClick={() => onDelete(cmd)} aria-label={t('common.delete')}><XIcon /></button>
