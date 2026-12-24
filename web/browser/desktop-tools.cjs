@@ -89,7 +89,29 @@ async function check(engine, files) {
     const picture = page.locator('.doc-image-wrap');
     await picture.waitFor();
     assert.ok((await picture.boundingBox()).height <= 420);
-    assert.equal(await page.locator('.doc-image-zoom button:visible').count(),2);
+    const zoom = page.locator('.doc-image-zoom');
+    const more = zoom.getByRole('button',{name:'更多操作'});
+    for (const mode of ['mobile','tablet']) {
+      await device(mode);
+      await page.setViewportSize({width:mode==='mobile' ? 320 : 1024,height:650});
+      assert.equal(await more.count(),1,'screen readers can find More before focus');
+      assert.equal(await zoom.evaluate(el=>[...el.querySelectorAll('button')].filter(b=>b.offsetWidth > 1).length),2);
+      const plus = zoom.getByRole('button',{name:'放大'});
+      await plus.focus();
+      const before = await plus.boundingBox();
+      // macOS WebKit uses Option-Tab for all controls without Full Keyboard Access.
+      await page.keyboard.press(engine.name()==='webkit' && process.platform==='darwin' ? 'Alt+Tab' : 'Tab');
+      const focus = await more.evaluate(el=>({
+        focused: el === document.activeElement, visible: el.offsetWidth >= 30 && getComputedStyle(el).clipPath === 'none',
+        fits: el.getBoundingClientRect().right <= window.innerWidth,
+      }));
+      assert.deepEqual(focus,{focused:true,visible:true,fits:true});
+      assert.deepEqual(await plus.boundingBox(),before,'focusing More keeps zoom controls in place');
+      await page.keyboard.press('Enter');
+      await page.locator('.sheet-cancel').click();
+      await plus.focus();
+      assert.ok(await more.evaluate(el=>el.offsetWidth <= 1));
+    }
     await device('desktop');
     assert.ok((await picture.boundingBox()).height > 500);
     assert.equal(await page.locator('.doc-image-zoom button:visible').count(),4);

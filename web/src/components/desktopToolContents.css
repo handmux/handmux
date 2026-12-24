@@ -62,7 +62,15 @@
 
 
 /* ImageViewer is shared with chat. Only the desktop adds mouse controls. */
-.doc-image-zoom button:is(.doc-image-zoom-val, [aria-haspopup]) { display: none; }
+.doc-image-zoom button.doc-image-zoom-val { display: none; }
+/* Keep More in the accessibility tree on touch devices. Reveal it beside the
+   zoom pill on keyboard focus without moving either zoom button. */
+body:has(.app:is([data-device=mobile], [data-device=tablet])) .doc-image-zoom .doc-image-more {
+  position: absolute; left: calc(100% + 6px); width: 44px; height: 44px; background: #1c1e22;
+}
+body:has(.app:is([data-device=mobile], [data-device=tablet])) .doc-image-zoom .doc-image-more:not(:focus) {
+  width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);
+}
 body:has(.app[data-device=desktop]) .doc-image-zoom span.doc-image-zoom-val { display: none; }
 body:has(.app[data-device=desktop]) .doc-image-zoom button { display: inline-flex; }
 body:has(.app[data-device=desktop]) .file-body > .doc-image-wrap {

@@ -209,7 +209,7 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
         <button type="button" className="doc-image-zoom-val" aria-label={t('bind.reset')}
           title={t('bind.reset')} onClick={() => apply(1, 0, 0)}>{Math.round(view.s * 100)}%</button>
         <button onClick={() => zoomBy(1.5)} disabled={view.s >= MAX} aria-label={t('imageviewer.zoomIn')}>＋</button>
-        <button type="button" aria-label={t('common.more')} aria-haspopup="dialog" aria-expanded={menuOpen}
+        <button type="button" className="doc-image-more" aria-label={t('common.more')} aria-haspopup="dialog" aria-expanded={menuOpen}
           onClick={() => { setShareError(''); setMenuOpen(true); }}><MoreHorizontalIcon /></button>
       </div>
       <ActionSheet
