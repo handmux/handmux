@@ -45,10 +45,16 @@
 }
 .pane-tools svg,.pane-menu svg {width:16px;height:16px;flex:none;}
 .pane-tools button:hover,.pane-menu button:hover {background:#8883;}
-.pane-lens { display:flex; padding-right:4px; border-right:1px solid #8884; }
-.pane-lens button[aria-pressed=true] {background:#2060ac;color:white;font-weight:600;}
-.conversation-page .pane-lens button[aria-pressed=true] {background:var(--ct-accent);color:#241a12;}
-.pane-lens svg,.pane-tools:not(:has(.pane-max)) .pane-more,.pane-status:empty,
+.pane-lens { display:flex; align-items:center; gap:2px; }
+.pane-lens:not(:last-child)::after {
+  content:""; width:1px; height:16px; margin:0 3px; background:currentColor; opacity:.18;
+}
+.pane-lens button[aria-pressed=true] {
+  background:color-mix(in srgb, currentColor 15%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
+}
+.pane-lens button[aria-pressed=true] svg {stroke-width:2;}
+.pane-tools:not(:has(.pane-max)) .pane-more,.pane-status:empty,
 .pane-tools:has(>.pane-status:only-child:empty) {display:none;}
 .pane-status {display:flex;min-width:0;align-items:center;font:500 12px/1.4 system-ui;font-variant-numeric:tabular-nums;}
 .pane-status .pane-connection {gap:5px;min-width:30px;width:76px;font:inherit;}
@@ -66,10 +72,6 @@
 @container pane (max-width:410px) {
   .pane-connection[data-mode=live] span:last-child {display:none;}
   .pane-status .pane-connection[data-mode=live] {width:30px;}
-}
-@container pane (max-width:350px) {
-  .pane-lens svg {display:block;}
-  .pane-lens button span {display:none;}
 }
 @container pane (max-width:265px) {
   .pane-tools:has(.pane-more) .pane-max {display:none;}

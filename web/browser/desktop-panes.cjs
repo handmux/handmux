@@ -164,7 +164,21 @@ async function check(engine, files) {
     assert.deepEqual(writes.pop(),{path:'/api/input',pane:'%1',hex:'78'});
     assert.equal(await second.inputValue(),'kept-by-B');
     await second.press('Escape');
-    await a.locator('.pane-lens button').last().click();
+    const modes=a.locator('.pane-lens button');
+    const checkMode=async index=>{
+      assert.equal(await modes.nth(index).getAttribute('aria-pressed'),'true');
+      assert.equal(await modes.nth(1-index).getAttribute('aria-pressed'),'false');
+      for (const button of [modes.first(),modes.last()]) {
+        const rect=await button.boundingBox();
+        assert.equal(rect.height,30);
+        assert.equal(rect.width,30);
+        assert.ok(await button.locator('svg').isVisible());
+        assert.ok(await button.getAttribute('title'));
+      }
+    };
+    await checkMode(0);
+    await modes.last().click();
+    await checkMode(1);
     await a.locator('.cc-text').fill('private-conversation');
     latencies.push(await type(b,'c'));
     assert.equal(await a.locator('.cc-text').inputValue(),'private-conversation');

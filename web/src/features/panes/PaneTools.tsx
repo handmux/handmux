@@ -54,14 +54,14 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
     {!chat && <div className="pane-status" ref={setStatusHost}/>}
     {canChange && <span className="pane-lens">
       <button type="button" title={terminalLabel} aria-label={terminalLabel} aria-pressed={!chat} onClick={() => change('terminal')}>
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="m3 5 5 5-5 5m7 0h7"/>
-        </svg><span>{terminalLabel}</span>
+        </svg>
       </button>
       <button type="button" title={chatLabel} aria-label={chatLabel} aria-pressed={chat} onClick={() => change('chat')}>
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <path d="M3 17v-4a7 7 0 1 1 4 3Z"/>
-        </svg><span>{chatLabel}</span>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4.2 13.8a7.4 7.4 0 1 1 3.3 2.6L3 17.5Z"/>
+        </svg>
       </button>
     </span>}
     {actions && <>
