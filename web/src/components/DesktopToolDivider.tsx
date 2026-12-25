@@ -4,21 +4,21 @@ import { overlayStackActive } from '../overlays/overlayStack';
 
 const preference = 'tw_desktop_tool_width';
 const min = 320;
-const maxToolWidth = 1024;
-const minWorkspaceWidth = 380;
+const minWorkspaceWidth = 320;
 const clamp = (value: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
 
 function initialWidth() {
   try {
     const value = Number(localStorage.getItem(preference));
-    if (value >= min && value <= maxToolWidth) return value;
+    if (value >= min && Number.isSafeInteger(value)) return value;
   } catch { /* Private browsing. */ }
   return 440;
 }
 
 export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; toggle: () => void }) {
   const [preferred, setPreferred] = useState(initialWidth);
-  const [max, setMax] = useState(maxToolWidth);
+  const [area, setArea] = useState(0);
+  const max = Math.max(min, area - minWorkspaceWidth);
   const [preview, setPreview] = useState<number>();
   const drag = useRef<{ x: number; width: number }>();
   const width = clamp(preview ?? preferred, max);
@@ -33,7 +33,7 @@ export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; to
     const measure = () => {
       const rect = bar.getBoundingClientRect();
       const available = rect.width || window.innerWidth;
-      setMax(clamp(available - minWorkspaceWidth, maxToolWidth));
+      setArea(Math.floor(available));
       style.setProperty('--tool-top', rect.bottom + 'px');
       style.setProperty('--tool-area', available + 'px');
     };
@@ -75,32 +75,38 @@ export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; to
     try { localStorage.setItem(preference, String(next)); } catch { /* Keep in memory. */ }
   };
   return <div className="desktop-tool-divider">
-    {!expanded && <div role="separator" tabIndex={0} aria-orientation="vertical"
-      aria-label={t('tools.resize')} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
+    <div role="separator" title={label} aria-description={label} onDoubleClick={toggle} tabIndex={0} aria-orientation="vertical"
+      aria-label={t('tools.resize')} aria-valuemin={min} aria-valuemax={expanded ? area : max} aria-valuenow={expanded ? area : width}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = {x: event.clientX, width};
+        drag.current = {x: event.clientX, width: expanded ? area : width};
       }}
       onPointerMove={event => {
-        if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId))
-          setPreview(drag.current.width + drag.current.x - event.clientX);
+        if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const delta = drag.current.x - event.clientX;
+        if (expanded) {
+          if (delta > -6) return;
+          toggle();
+        }
+        setPreview(drag.current.width + delta);
       }}
       onPointerUp={event => {
-        if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId) && event.clientX !== drag.current.x)
+        if (!expanded && drag.current && event.currentTarget.hasPointerCapture(event.pointerId) && event.clientX !== drag.current.x)
           save(drag.current.width + drag.current.x - event.clientX);
       }}
       onLostPointerCapture={() => { drag.current = undefined; setPreview(undefined); }}
       onKeyDown={event => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (!event.repeat) toggle();
+          return;
+        }
         const next = {ArrowLeft: width + 16, ArrowRight: width - 16, Home: min, End: max}[event.key];
         if (typeof next !== 'number') return;
         event.preventDefault();
+        if (expanded) toggle();
         save(next);
-      }} />}
-    <button type="button" aria-expanded={expanded} aria-label={label} title={label} onClick={toggle}>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d={expanded ? 'M6 3l5 5-5 5' : 'M10 3L5 8l5 5'} stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
-      </svg>
-    </button>
+      }} />
   </div>;
 }
