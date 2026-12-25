@@ -11,7 +11,7 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-handmux is free, open source and self-hosted. Pick up an agent conversation on your phone, run tests in the same tmux terminal, review the Git diff and try the updated page. No phone app or handmux account required.
+handmux is free, open source and self-hosted. Use your phone to control tmux and Rex terminals on your computer, chat with agents, run tests, review Git diffs and preview sites. No phone app or handmux account required.
 
 ## Quick start
 
@@ -44,7 +44,7 @@ Keep the token private and approve only your own devices. [Connection and author
 ## Where do you want to pick up?
 
 - **Open a project.** Group agents and terminals by directory, assign names and roles, and check the branch and recent commits.
-- **Go straight to the terminal.** Use the same tmux windows and panes on your phone and computer with your usual shell, editor or CLI.
+- **Go straight to the terminal.** Use the same windows and panes on both devices with tmux or [experimental Rex support](https://handmux.com/docs#projects).
 - **Return to a conversation.** From either view, search the current directory’s Codex, Claude Code, CodeBuddy or Pi history and continue a previous conversation.
 
 ## What can you do from your phone?

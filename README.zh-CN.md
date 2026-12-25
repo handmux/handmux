@@ -11,7 +11,7 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-handmux 是运行在你电脑上的开源免费工具。用手机接着和 Agent 对话，切到同一个 tmux 终端跑测试，查看 Git 改动，再亲手试用刚改好的网页。免装 App，无需注册 handmux 账号。
+handmux 是运行在你电脑上的开源免费工具。用手机操作电脑上的 tmux 和 Rex 终端，接着和 Agent 对话、跑测试、看 Git 改动，再亲手试用刚改好的网页。免装 App，无需注册 handmux 账号。
 
 ## 快速上手
 
@@ -44,7 +44,7 @@ handmux start
 ## 从哪里接着做？
 
 - **按项目找。** 把同一目录下的 Agent 和终端放在一起，给 Agent 起名、分配职责，随时查看分支和最近提交。
-- **直接进终端。** 在手机和电脑上操作同一个 tmux 窗口和分屏，继续运行 Shell、编辑器或其他命令行工具。
+- **直接进终端。** 手机和电脑共用同一组窗口和分屏，支持 tmux 和 [Rex（实验性）](https://handmux.com/docs#projects)。
 - **找回以前的对话。** 在项目或终端中搜索当前目录下 Codex、Claude Code、CodeBuddy 或 Pi 的历史对话，选中后接着聊。
 
 ## 手机上能做什么？

@@ -1,7 +1,7 @@
 {
   "name": "handmux",
   "short_name": "handmux",
-  "description": "Mobile vibe coding — the same live tmux session on your computer and your phone.",
+  "description": "Use tmux and Rex (experimental) on your computer from your phone.",
   "lang": "en",
   "start_url": ".",
   "scope": ".",
