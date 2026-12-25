@@ -29,16 +29,14 @@
 .app[data-device=desktop] .pane-surface-page:not(.desktop-grid) {container:pane / inline-size;}
 .pane-tools {
   position:absolute; right:8px; top:8px; z-index:12; display:flex; gap:2px;
-  align-items:center; max-width:calc(100% - 16px); padding:3px; white-space:nowrap;
+  align-items:center; max-width:calc(100% - 16px); padding:1px 3px; white-space:nowrap;
   border-radius:10px; color:#e8ecf0; background:#24272cea;
   border:1px solid #ffffff1c; backdrop-filter:blur(12px); transition:opacity .14s;
 }
 .conversation-page .pane-tools {
   color:var(--ct-ink); background:color-mix(in srgb,var(--ct-bar) 92%,transparent); border-color:var(--ct-chip-line);
 }
-.pane-surface-page:not(:hover) > .pane-tools:not([data-open]):not(:has(button:focus-visible, [aria-expanded=true])) {
-  opacity:.3;
-}
+.desktop-cell:not([data-active]) > .pane-tools {opacity:.3;}
 .pane-tools button,.pane-menu button {
   appearance:none; display:inline-flex; align-items:center; justify-content:center; color:inherit; background:transparent;
   border:0; border-radius:6px; height:30px; min-width:30px; padding:0 6px; font:inherit; font-size:12px; cursor:pointer;

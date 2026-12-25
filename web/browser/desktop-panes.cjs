@@ -123,12 +123,21 @@ async function check(engine, files) {
     assert.ok(await draft.isHidden(),'first click must collapse the focused draft');
     await a.locator('.pane-draft-trigger').click();
     assert.equal(await editor.inputValue(),'kept-by-A');
+    const checkActive=async selected=>{
+      for (const pane of [a,b]) {
+        assert.equal(await pane.getAttribute('data-active'),pane===selected?'true':null);
+        await page.waitForFunction(({id,opacity})=>{
+          const bar=document.querySelector('.desktop-cell[data-pane="'+id+'"] > .pane-tools');
+          return bar && getComputedStyle(bar).opacity===opacity;
+        },{id:await pane.getAttribute('data-pane'),opacity:pane===selected?'1':'0.3'});
+      }
+    };
     await b.hover();
     await page.waitForTimeout(220);
-    assert.equal(await a.locator('.pane-tools').evaluate(el=>getComputedStyle(el).opacity),'0.3');
-    assert.equal(await b.locator('.pane-tools').evaluate(el=>getComputedStyle(el).opacity),'1');
+    await checkActive(a);
     assert.ok(await editor.evaluate(el=>el===document.activeElement));
     await b.locator('.terminal.desktop-input').click();
+    await checkActive(b);
     await page.keyboard.press('Shift+Enter');
     const second=b.locator('.pane-draft textarea.input-text');
     await second.fill('kept-by-B');
@@ -166,6 +175,7 @@ async function check(engine, files) {
     await second.press('Escape');
     const modes=a.locator('.pane-lens button');
     const checkMode=async index=>{
+      assert.equal((await a.locator('.pane-tools').boundingBox()).height,34);
       assert.equal(await modes.nth(index).getAttribute('aria-pressed'),'true');
       assert.equal(await modes.nth(1-index).getAttribute('aria-pressed'),'false');
       for (const button of [modes.first(),modes.last()]) {
@@ -200,6 +210,7 @@ async function check(engine, files) {
     await page.waitForTimeout(300);
     assert.equal(await picker.getAttribute('aria-expanded'),'false');
     await picker.click();
+    await checkActive(null);
     await page.mouse.move(0,0);
     await page.waitForTimeout(300);
     assert.equal(await picker.getAttribute('aria-expanded'),'true');
