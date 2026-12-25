@@ -1848,7 +1848,8 @@ div.workspace-restore-errors { padding-left: 10px; }
   border: 1px solid #4a4f59; border-radius: 9px; background: #383c44; color: #eaedf2;
   font: inherit; font-size: 13.5px; font-weight: 600; padding: 7px 11px; line-height: 1;
   touch-action: manipulation; -webkit-user-select: none; user-select: none; }
-.quick-fix:is(.idea-entry, .scheduled-shortcut) { justify-content: center; }
+.quick-fix:is(.idea-entry, .scheduled-shortcut) { justify-content: center; min-width: 40px; padding: 5px 9px; }
+.quick-fix:is(.idea-entry, .scheduled-shortcut) svg { width: 19px; height: 19px; color: inherit; }
 .quick-fix svg { width: 15px; height: 15px; display: block; color: #aeb6c2; }
 .quick-fix:active { background: #454a54; }
 .quick-fix:disabled { opacity: .4; }
@@ -1874,7 +1875,8 @@ div.workspace-restore-errors { padding-left: 10px; }
 .quick-cmd-add { --rgb: 150,157,167; border-style: dashed; padding: 7px 11px; }
 .quick-cmd-add svg { width: 15px; height: 15px; display: block; }
 /* Trailing ⏎ on a with-Enter command chip: a tap RUNS it (types + Enter), not just types it. */
-.qc-enter { margin-left: 5px; opacity: .7; font-size: 12px; }
+.qc-enter { opacity: .7; font-size: 12px; }
+.quick-cmd[data-direct]::after { content: "↑"; opacity: .8; }
 .qc-esc { --rgb: 150,157,167; }   /* 灰:按键(ESC/Tab)——和命令区分,不刺眼 */
 .qc-reply { --rgb: 95,208,138; }  /* 绿:ok/go on/1/2/3 */
 .qc-cmd { --rgb: 110,168,255; }   /* 蓝:斜杠命令 */
@@ -1891,6 +1893,7 @@ div.workspace-restore-errors { padding-left: 10px; }
 .desktop-unified .quick-fix, .desktop-unified .quick-cmd {
   border-radius: 6px; padding: 6px 10px;
 }
+.quick-cmd:is([data-direct], :has(> .qc-enter)) { gap: 3px; padding-inline-end: 6px; }
 .desktop-unified .input-wrap {
   margin-top: 0; padding: 3px 4px; border-radius: 8px; box-shadow: none;
 }

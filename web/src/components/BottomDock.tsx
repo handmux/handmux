@@ -1243,7 +1243,6 @@ function BottomDock({
               )}
               <div className="quick-bar">
                 <div className="quick-scroll">
-                  <IdeaButton />
                   <button type="button" className="quick-fix" aria-label={t('dock.attach')}
                     disabled={!accessOwner.allowed || (!!upload && !upload.error)}
                     onClick={() => {
@@ -1258,6 +1257,7 @@ function BottomDock({
                       uploadRef.current?.click();
                     }}>
                     <UploadIcon /><span>{t('dock.attach')}</span></button>
+                  <IdeaButton />
                   {/* Tap a chip to send it; HOLD a message chip to TYPE it into the terminal (the agent's /
                       shell's input line, no Enter) so you can edit before running — matching command mode's
                       hold. It goes to the pane, NOT the chat composer (these are terminal commands, not chat

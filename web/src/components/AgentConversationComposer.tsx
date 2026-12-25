@@ -10,7 +10,7 @@ import ScheduledMessagesSheet from './ScheduledMessagesSheet.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isDraftSendKey, isImeKey } from '../keyboardEvent.js';
-import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon } from './icons.jsx';
+import { ArrowUpIcon, ClockIcon, GearIcon, PlusIcon, StopIcon } from './icons.jsx';
 import { t } from '../i18n';
 import {
   ConversationSendError,
@@ -539,12 +539,12 @@ function AgentConversationComposer({
       {headerContent}
       <div className="cc-quick quick-bar">
         <div className="quick-scroll">
-          <IdeaButton />
           {tmuxSession && paneId && (conversation.descriptor === null || canSend) && <button type="button" disabled={!canSend}
             className={`quick-fix scheduled-shortcut ${scheduledExceptions ? 'scheduled-shortcut-alert' : scheduledCount > 0 ? 'scheduled-shortcut-active' : 'scheduled-shortcut-neutral'}`}
-            aria-label={scheduledLabel} onClick={() => { ref.current?.blur(); setScheduledSeed(undefined); setScheduledOpen(scheduledScopeKey); }}>
-            <span>{t('scheduled.shortcut')}</span>{scheduledCount > 0 && <span className="scheduled-shortcut-count" aria-hidden="true">{scheduledCount}</span>}
+            aria-label={scheduledLabel} title={t('scheduled.shortcut')} onClick={() => { ref.current?.blur(); setScheduledSeed(undefined); setScheduledOpen(scheduledScopeKey); }}>
+            <ClockIcon />{scheduledCount > 0 && <span className="scheduled-shortcut-count" aria-hidden="true">{scheduledCount}</span>}
           </button>}
+          <IdeaButton />
           {quickReplies.map((item, index) => (
             <button type="button" className="quick-cmd qc-reply"
               key={`${shortcutIdentity(item)}:${index}`}

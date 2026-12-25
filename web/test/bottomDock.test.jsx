@@ -105,15 +105,18 @@ const typeInto = (node, text) => act(() => {
 });
 
 describe('BottomDock', () => {
-  it('scrolls the keyboard toggle first, then text-only Ideas, with terminal commands', () => {
+  it('puts keyboard and upload before Ideas in their respective strips', () => {
     act(() => root.render(<IdeaEntry.Provider value={vi.fn()}><BottomDock pane="%1" /></IdeaEntry.Provider>));
     const command = container.querySelector('.dock-page.command .quick-scroll');
     expect(command.firstElementChild.matches('.quick-fix-kbd')).toBe(true);
     expect(command.children[1].matches('.idea-entry')).toBe(true);
+    const chat = container.querySelector('.dock-page.chat .quick-scroll');
+    expect(chat.firstElementChild.getAttribute('aria-label')).toBe('上传');
+    expect(chat.children[1].matches('.idea-entry')).toBe(true);
     for (const page of ['command','chat']) {
       const strip = container.querySelector('.dock-page.' + page + ' .quick-scroll');
-      expect(strip.querySelector('.idea-entry').textContent).toBe('想法');
-      expect(strip.querySelector('.idea-entry svg')).toBeNull();
+      expect(strip.querySelector('.idea-entry').getAttribute('aria-label')).toBe('想法');
+      expect(strip.querySelector('.idea-entry svg')).toBeTruthy();
       expect(strip.lastElementChild.matches('.quick-cmd-add')).toBe(true);
     }
   });

@@ -229,6 +229,15 @@ export function ClockIcon() {
   );
 }
 
+export function SparkPenIcon() {
+  return (
+    <svg {...base}>
+      <path d="m3 21 1.2-4.8L15.7 4.7a2.55 2.55 0 0 1 3.6 3.6L7.8 19.8 3 21Zm10.8-14.4 3.6 3.6M4.2 16.2l3.6 3.6" />
+      <path fill="currentColor" stroke="none" d="M6 1Q6.7 5.3 11 6 6.7 6.7 6 11 5.3 6.7 1 6 5.3 5.3 6 1Zm12 11q.7 4.3 5 5-4.3.7-5 5-.7-4.3-5-5 4.3-.7 5-5Z" />
+    </svg>
+  );
+}
+
 // A lightbulb — the per-window idea list, sits left of the inbox in the topbar. Same hairline line
 // style as the rest of the topbar chrome (stroke=currentColor), so it reads as "ideas" without clashing.
 export function BulbIcon() {
