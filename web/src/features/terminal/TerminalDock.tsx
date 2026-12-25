@@ -1,6 +1,6 @@
 import { getRecent } from '../../storage.js';
 import BottomDock, {type BottomDockProps} from '../../components/BottomDock.jsx';
-import { DesktopDraft, type DraftGrid } from '../panes/DesktopDraft.js';
+import { DesktopDraft } from '../panes/DesktopDraft.js';
 import type { ShortcutItem } from '../../shortcutMerge.js';
 import type { useProjectSelection } from '../../workspace/useProjectSelection.js';
 import type { useSurface } from '../../workspace/useSurface.js';
@@ -18,7 +18,6 @@ import type { usePreferences } from '../../app/usePreferences.js';
 import type { useInput } from '../../app/useInput.js';
 
 interface Inputs {
-  grid?: DraftGrid;
   projects: Pick<ReturnType<typeof useProjectSelection>, 'projectAgent'>;
   surface: Pick<ReturnType<typeof useSurface>,
     'liveProjectTarget' | 'displayWorkspace' | 'projectCarrierWritable' | 'projectCarrierReady'
@@ -39,7 +38,7 @@ interface Inputs {
   input: Pick<ReturnType<typeof useInput>, 'terminalFocused' | 'focusTerminal'>;
 }
 
-export function TerminalDock({ grid, projects, surface, handles, keys, authentication, terminalInputQueue, toolsHost, chatRecovery,
+export function TerminalDock({ projects, surface, handles, keys, authentication, terminalInputQueue, toolsHost, chatRecovery,
   workspace, commandHistory, viewport, settings, preferences, input }: Inputs) {
   const { projectAgent } = projects;
   const { liveProjectTarget, displayWorkspace, projectCarrierWritable, projectCarrierReady } = surface;
@@ -87,5 +86,6 @@ export function TerminalDock({ grid, projects, surface, handles, keys, authentic
   };
   if (!desktopInput) return <BottomDock ref={dockRef} {...dock} />;
   const scope = JSON.stringify([displayWorkspace?.session.id,dockWindowId]);
-  return <DesktopDraft {...dock} key={scope} scope={scope} grid={grid} dockRef={dockRef} record={onCommandSent}/>;
+  return <DesktopDraft {...dock} key={JSON.stringify([scope,dockPaneId])} scope={scope} dockRef={dockRef}
+    onSent={(text,submitted) => onCommandSent(text,submitted,dockPaneId)}/>;
 }

@@ -899,7 +899,7 @@ describe('desktop WindowBar', () => {
     expect(container.querySelectorAll('[data-win]')).toHaveLength(2);
   });
 
-  it('opens siblings on hover without moving focus and dismisses on leave', () => {
+  it('only opens on click and stays open when the pointer leaves', () => {
     vi.useFakeTimers();
     render({ ...base, desktop: true });
     const anchor=slot.querySelector('.window-picker');
@@ -908,15 +908,18 @@ describe('desktop WindowBar', () => {
     const hover = type => act(() => anchor.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true}), {pointerType:'mouse'})));
     hover('pointerover');
     act(()=>vi.advanceTimersByTime(300));
-    expect(slot.querySelectorAll('[data-win]')).toHaveLength(2);
+    expect(slot.querySelector('.dd-menu')).toBeNull();
     expect(document.activeElement).toBe(input);
+    fire(slot.querySelector('.window-picker-trigger'), 'click');
     hover('pointerout');
     act(()=>vi.advanceTimersByTime(320));
+    expect(slot.querySelectorAll('[data-win]')).toHaveLength(2);
+    fire(slot.querySelector('.window-picker-trigger'), 'click');
     expect(slot.querySelector('.dd-menu')).toBeNull();
     input.remove();
   });
 
-  it('reserves Escape but keeps the workspace keyboard live during a hover preview', () => {
+  it('keeps the workspace keyboard live until explicit opening', () => {
     vi.useFakeTimers();
     const termRef = {current: {blurInput: vi.fn(), forwardPageKey: vi.fn(() => true)}};
     const dockRef = {current: {hideKeyboard: vi.fn()}};
@@ -929,18 +932,33 @@ describe('desktop WindowBar', () => {
     const picker = slot.querySelector('.window-picker');
     act(() => picker.dispatchEvent(Object.assign(new MouseEvent('pointerover',{bubbles:true}), {pointerType:'mouse'})));
     act(() => vi.advanceTimersByTime(200));
-    expect(slot.querySelector('.dd-menu')).toBeTruthy();
+    expect(slot.querySelector('.dd-menu')).toBeNull();
     expect(termRef.current.blurInput).not.toHaveBeenCalled();
     expect(dockRef.current.hideKeyboard).not.toHaveBeenCalled();
     const key = key => act(() => window.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true})));
     key('x');
     expect(termRef.current.forwardPageKey).toHaveBeenCalledOnce();
-    key('Escape');
-    expect(termRef.current.forwardPageKey).toHaveBeenCalledOnce();
-    expect(slot.querySelector('.dd-menu')).toBeNull();
     fire(slot.querySelector('.window-picker-trigger'), 'click');
+    key('x');
+    expect(termRef.current.forwardPageKey).toHaveBeenCalledOnce();
+    key('Escape');
+    expect(slot.querySelector('.dd-menu')).toBeNull();
     expect(termRef.current.blurInput).toHaveBeenCalledOnce();
     expect(dockRef.current.hideKeyboard).toHaveBeenCalledOnce();
+  });
+
+  it.each([true,false])('keeps home available with no members (loading=%s)', windowsLoading => {
+    const select = vi.fn();
+    render({...base, desktop:true, windows:[], windowsLoading, currentWindowId:'', projectHome:{active:true,select}});
+    const trigger = slot.querySelector('.window-picker-trigger');
+    expect(trigger.textContent).toContain('项目首页');
+    fire(trigger,'click');
+    const home = slot.querySelector('[data-project-home]');
+    expect(home.getAttribute('aria-current')).toBe('true');
+    expect(slot.querySelector('hr, .window-picker-manage')).toBeNull();
+    fire(home,'click');
+    expect(select).not.toHaveBeenCalled();
+    expect(slot.querySelector('.dd-menu')).toBeNull();
   });
 
   it('lets the keyboard move from title to sibling and close back to its trigger', () => {

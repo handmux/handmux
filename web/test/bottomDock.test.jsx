@@ -433,6 +433,24 @@ describe('BottomDock', () => {
     expect(sendText).not.toHaveBeenCalledWith('%1', 'Tab', true);
   });
 
+  it('applies a direct-send opt-out to other mounted terminal drafts', async () => {
+    saveFavs('agent', [{kind:'reply',text:'shared',enter:true}]);
+    const onText = vi.fn();
+    act(() => root.render(<>{['a','b'].map(pane =>
+      <BottomDock key={pane} pane={pane} draftKey={pane} desktopUnified shortcuts={{command:[],chat:[]}} onText={onText}/>
+    )}</>));
+    const [first, second] = container.querySelectorAll('.dock-page.chat');
+    fire(first.querySelector('.quick-cmd-add'), 'click');
+    fire(container.querySelector('button.cmd-fav-text'), 'click');
+    fire(container.querySelector('.cmd-switch input'), 'click');
+    fire(container.querySelector('.cmd-submit'), 'click');
+    fire(container.querySelector('.cmd-close'), 'click');
+    tap([...second.querySelectorAll('.quick-cmd')].find(item => item.textContent.includes('shared')));
+    await act(async () => {});
+    expect(sendText).not.toHaveBeenCalled();
+    expect(onText).toHaveBeenCalledWith('shared');
+  });
+
   it('server text presets use the configured Enter behavior in both modes', async () => {
     const onText = vi.fn();
     const shortcuts = {

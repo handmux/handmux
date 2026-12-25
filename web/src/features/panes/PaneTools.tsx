@@ -1,6 +1,6 @@
 import {useRef, useState, type MouseEvent} from 'react';
 import {getLangCode, t} from '../../i18n';
-import { MoreHorizontalIcon, PencilIcon, SplitHIcon, SplitVIcon, XIcon } from '../../components/icons.js';
+import { MoreHorizontalIcon, SplitHIcon, SplitVIcon, XIcon } from '../../components/icons.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap.js';
 import { OverlayPortal } from '../../overlays/OverlayHost.js';
@@ -8,17 +8,16 @@ import type { WorkspaceLens } from '../../components/LensSwitch.js';
 import type { useTerminalManagement } from '../terminal/useTerminalManagement.js';
 
 const words = {
-  zh:['最大化窗格','恢复窗格','编辑终端草稿','关闭此窗格后，其中的进程可能终止。'],
-  'zh-TW':['最大化窗格','還原窗格','編輯終端草稿','關閉此窗格後，其中的程序可能終止。'],
-  en:['Maximize pane','Restore pane','Edit terminal draft','Closing this pane may stop its running processes.'],
-  ja:['ペインを最大化','元に戻す','端末の下書きを編集','このペインを閉じると実行中のプロセスが停止することがあります。'],
-  ko:['창 최대화','창 복원','터미널 초안 편집','창을 닫으면 실행 중인 프로세스가 종료될 수 있습니다.'],
+  zh:['最大化窗格','恢复窗格','关闭此窗格后，其中的进程可能终止。'],
+  'zh-TW':['最大化窗格','還原窗格','關閉此窗格後，其中的程序可能終止。'],
+  en:['Maximize pane','Restore pane','Closing this pane may stop its running processes.'],
+  ja:['ペインを最大化','元に戻す','このペインを閉じると実行中のプロセスが停止することがあります。'],
+  ko:['창 최대화','창 복원','창을 닫으면 실행 중인 프로세스가 종료될 수 있습니다.'],
 } as const;
 
 interface Props {
   id: string; label: string; chat: boolean; canChange: boolean;
   change: (lens: WorkspaceLens) => void;
-  edit?: (() => void) | undefined;
   actions?: ReturnType<typeof useTerminalManagement>['paneManagement'] | undefined;
   maximized?: boolean; maximize?: (() => void) | undefined;
 }
@@ -29,9 +28,10 @@ function MaximizeIcon({restore}: {restore: boolean}) {
   </svg>;
 }
 
-export function usePaneTools({id,label,chat,canChange,change,edit,actions,maximized=false,maximize}: Props) {
-  const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string} | null>(null);
-  const [expand,restore,compose,warning] = words[getLangCode()];
+export function usePaneTools({id,label,chat,canChange,change,actions,maximized=false,maximize}: Props) {
+  const [statusHost,setStatusHost] = useState<HTMLDivElement | null>(null);
+  const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string;showSplit:boolean;showMax:boolean} | null>(null);
+  const [expand,restore,warning] = words[getLangCode()];
   const maxLabel = maximized ? restore : expand;
   const dialogRef = useRef<HTMLElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -46,20 +46,37 @@ export function usePaneTools({id,label,chat,canChange,change,edit,actions,maximi
       || window.getSelection()?.toString()) return;
     event.preventDefault();
     event.stopPropagation();
-    setMenu({id,x:event.clientX,y:event.clientY});
+    setMenu({id,x:event.clientX,y:event.clientY,showSplit:true,showMax:true});
   };
-  const toolbar = <div className="pane-tools" role="group" aria-label={label}>
+  const terminalLabel = t('settings.group_terminal');
+  const chatLabel = t('settings.group_chat');
+  const toolbar = <div className="pane-tools" role="group" aria-label={label} data-open={open || undefined}>
+    {!chat && <div className="pane-status" ref={setStatusHost}/>}
     {canChange && <span className="pane-lens">
-      <button type="button" aria-pressed={!chat} onClick={() => change('terminal')}>{t('settings.group_terminal')}</button>
-      <button type="button" aria-pressed={chat} onClick={() => change('chat')}>{t('settings.group_chat')}</button>
+      <button type="button" title={terminalLabel} aria-label={terminalLabel} aria-pressed={!chat} onClick={() => change('terminal')}>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="m3 5 5 5-5 5m7 0h7"/>
+        </svg><span>{terminalLabel}</span>
+      </button>
+      <button type="button" title={chatLabel} aria-label={chatLabel} aria-pressed={chat} onClick={() => change('chat')}>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M3 17v-4a7 7 0 1 1 4 3Z"/>
+        </svg><span>{chatLabel}</span>
+      </button>
     </span>}
-    {!chat && edit && <button type="button" title={compose} aria-label={compose} onClick={edit}><PencilIcon/></button>}
-    {maximize && <button type="button" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
+    {actions && <>
+      <button type="button" className="pane-split" title={t('pane.splitH')} aria-label={t('pane.splitH')}
+        onClick={() => void actions.splitPaneAction(id,'h',false)}><SplitHIcon/></button>
+      <button type="button" className="pane-split" title={t('pane.splitV')} aria-label={t('pane.splitV')}
+        onClick={() => void actions.splitPaneAction(id,'v',false)}><SplitVIcon/></button>
+    </>}
+    {maximize && <button type="button" className="pane-max" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
       <MaximizeIcon restore={maximized}/></button>}
-    {actions && <button type="button" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}
+    {actions && <button type="button" className="pane-more" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}
       aria-expanded={open} onClick={e => {
         const rect = e.currentTarget.getBoundingClientRect();
-        setMenu({id,x:rect.right - 196,y:rect.bottom+4});
+        const hidden = (selector:string) => !e.currentTarget.parentElement?.querySelector(selector)?.getClientRects().length;
+        setMenu({id,x:rect.right - 196,y:rect.bottom+4,showSplit:hidden('.pane-split'),showMax:hidden('.pane-max')});
       }}><MoreHorizontalIcon/></button>}
     {actions && open && menu && <OverlayPortal>
       <div className={menu.confirm ? 'auth-logout-backdrop' : 'pane-menu-backdrop'} role="presentation"
@@ -75,16 +92,18 @@ export function usePaneTools({id,label,chat,canChange,change,edit,actions,maximi
               <button type="button" onClick={() => {dismiss(); void actions.closeManagedPane(id);}}>{t('pane.close')}</button>
             </div>
           </> : <>
+            {menu.showSplit && <>
             <button type="button" ref={cancel} onClick={() => {dismiss();void actions.splitPaneAction(id,'h',false);}}><SplitHIcon/>{t('pane.splitH')}</button>
             <button type="button" onClick={() => {dismiss();void actions.splitPaneAction(id,'v',false);}}><SplitVIcon/>{t('pane.splitV')}</button>
+            </>}
             {maximize && <>
-              <button type="button" onClick={() => {dismiss();maximize();}}><MaximizeIcon restore={maximized}/>{maxLabel}</button>
-              <button type="button" className="danger" onClick={() => {setMenu({...menu,confirm:true});requestAnimationFrame(() => cancel.current?.focus());}}><XIcon/>{t('pane.close')}</button>
+              {menu.showMax && <button type="button" ref={menu.showSplit ? undefined : cancel} onClick={() => {dismiss();maximize();}}><MaximizeIcon restore={maximized}/>{maxLabel}</button>}
+              <button type="button" className="danger" ref={menu.showSplit || menu.showMax ? undefined : cancel} onClick={() => {setMenu({...menu,confirm:true});requestAnimationFrame(() => cancel.current?.focus());}}><XIcon/>{t('pane.close')}</button>
             </>}
           </>}
         </section>
       </div>
     </OverlayPortal>}
   </div>;
-  return {toolbar,onContextMenu};
+  return {toolbar,onContextMenu,statusHost};
 }

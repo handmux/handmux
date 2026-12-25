@@ -15,7 +15,7 @@ import type {ReactNode} from 'react';
 // the window is already active). Selecting a window picks its remembered pane.
 import { useRef, useLayoutEffect, useState, useEffect } from 'react';
 import { useLongPress } from '../hooks/useLongPress.js';
-import { NavigationMark, ChevronDownIcon } from './icons.jsx';
+import { NavigationMark, ChevronDownIcon, HomeIcon, CheckIcon } from './icons.jsx';
 import { navigationPaneAgent } from '../paneAgents.js';
 import { VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
@@ -33,6 +33,7 @@ type PaneInboxMap = Readonly<Record<string, InboxView | null | undefined>>;
 export interface WindowBarProps {
   desktop?: boolean;
   leading?: ReactNode;
+  projectHome?: {active: boolean; select: () => void};
   windows: readonly WorkspaceWindow[];
   windowsLoading?: boolean;
   windowAgents?: AgentMap;
@@ -91,6 +92,7 @@ function WindowTab({ window: win, active, agent, icon, label, onSelect, onManage
         <span className={win.panes > 1 ? 'wt-name' : undefined}>{label ?? terminalWindowLabel(win)}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
+      {active && label !== undefined && <CheckIcon />}
     </button>
   );
 }
@@ -420,26 +422,21 @@ function useDesktopSlot(desktop: boolean) {
 }
 
 function WindowPicker({ current, children }: { current: ReactNode; children: ReactNode }) {
-  const [mode, setMode] = useState<'hover' | 'explicit' | null>(null);
-  const open = mode !== null;
+  const [open, setOpen] = useState(false);
   const picker = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const timer = useRef<number>();
   const pendingFocus = useRef<'first' | 'last' | null>(null);
-  const cancel = () => window.clearTimeout(timer.current);
   function close() {
-    cancel();
     pendingFocus.current = null;
-    setMode(null);
+    setOpen(false);
   }
   function options() {
-    return [...(picker.current?.querySelectorAll<HTMLButtonElement>('[data-win]') ?? [])];
+    return [...(picker.current?.querySelectorAll<HTMLButtonElement>('[data-project-home], [data-win]') ?? [])];
   }
   useEscapeLayer(open, () => {
     if (picker.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
     close();
-  }, undefined, {preserveInput: mode === 'hover'});
-  useEffect(() => cancel, []);
+  });
   useLayoutEffect(() => {
     const anchor = picker.current;
     const menu = anchor?.querySelector<HTMLElement>('.dd-menu');
@@ -478,29 +475,14 @@ function WindowPicker({ current, children }: { current: ReactNode; children: Rea
   }, [open]);
   return (
     <div className="window-picker" ref={picker}
-      onFocusCapture={() => {
-        cancel();
-        if (mode === 'hover') setMode('explicit');
-      }}
-      onPointerEnter={event => {
-        cancel();
-        if (event.pointerType === 'mouse' && !open) timer.current = window.setTimeout(() => setMode('hover'), 180);
-      }}
-      onPointerLeave={event => {
-        cancel();
-        if (event.pointerType === 'mouse' && !picker.current?.contains(document.activeElement)) {
-          timer.current = window.setTimeout(close, 210);
-        }
-      }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
         event.preventDefault();
         event.stopPropagation();
-        cancel();
         const down = event.key === 'ArrowDown';
         if (!open) {
           pendingFocus.current = down ? 'first' : 'last';
-          setMode('explicit');
+          setOpen(true);
           return;
         }
         const items = options();
@@ -508,7 +490,7 @@ function WindowPicker({ current, children }: { current: ReactNode; children: Rea
         items[index < 0 ? (down ? 0 : items.length-1) : (index + (down ? 1 : -1) + items.length) % items.length]?.focus();
       }}>
       <button type="button" ref={trigger} aria-expanded={open} className="window-picker-trigger"
-        onPointerDown={event => event.preventDefault()} onClick={() => { cancel(); setMode(open ? null : 'explicit'); }}>
+        onPointerDown={event => event.preventDefault()} onClick={() => setOpen(value => !value)}>
         {current}<span className={`dd-caret${open ? ' open' : ''}`}><ChevronDownIcon /></span>
       </button>
       {open && <div className="dd-menu" onClick={event => {
@@ -521,7 +503,7 @@ function WindowPicker({ current, children }: { current: ReactNode; children: Rea
 export default function WindowBar({
   desktop = false,
   windowsLoading = false,
-  leading,
+  leading, projectHome,
   windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
@@ -589,14 +571,25 @@ export default function WindowBar({
       aria-label={newWindowLabel} title={newWindowLabel}>＋</button>
   );
   if (slot) {
+    const homeLabel = <><HomeIcon /><span className="window-picker-name">{t('project.page.home')}</span></>;
     return createPortal(
       <div className="windowbar" aria-busy={windowsLoading || undefined}>
         <span aria-hidden="true" className="window-path-divider">/</span>
-        {windowsLoading ? <span>{t('common.loading')}</span> : windows.length > 0 && (
-          <WindowPicker key={`picker-${currentWindowId}`} current={current ? <>
+        {windowsLoading && !projectHome ? <span>{t('common.loading')}</span> : (projectHome || windows.length > 0) && (
+          <WindowPicker key={`picker-${currentWindowId}`} current={projectHome?.active ? homeLabel : current ? <>
             {windowIcons[current.id] ?? <NavigationMark agent={agentFor(current)} />}
             <span className="window-picker-name" title={labels?.get(current.id)}>{labels?.get(current.id)}</span>
-          </> : t('drawer.sessionWindowTitle')}>
+          </> : t(windowsLoading ? 'common.loading' : 'drawer.sessionWindowTitle')}>
+            {projectHome && <div className="window-picker-row">
+              <button type="button" data-project-home="" aria-current={projectHome.active || undefined}
+                className={`win-tab${projectHome.active ? ' active' : ''}`}
+                onClick={() => { if (!projectHome.active) projectHome.select(); }}>
+                <span className="win-title">{homeLabel}</span>
+                {projectHome.active && <CheckIcon />}
+              </button>
+            </div>}
+            {projectHome && windows.length > 0 && <hr />}
+            {windowsLoading && <span>{t('common.loading')}</span>}
             {windows.map(w => (
               <div className="window-picker-row" key={w.id}>
                 {tab(w)}

@@ -21,9 +21,8 @@ import {
 import type { ForwardedRef, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { ServerShortcuts } from '../shortcutMerge.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
-import { DEFAULT_SERVER_SHORTCUTS, mergeShortcuts, shortcutIdentity } from '../shortcutMerge.js';
-import { applyShortcutLayout, loadShortcutLayout } from '../shortcutLayout.js';
-import { loadFavs } from '../favStore.js';
+import { DEFAULT_SERVER_SHORTCUTS, shortcutIdentity } from '../shortcutMerge.js';
+import { refreshChatShortcuts, useChatShortcuts } from '../hooks/useChatShortcuts.js';
 import CmdFavEditor from './CmdFavEditor.jsx';
 import MicButton from './MicButton.jsx';
 import { usePushToTalk } from '../voice/usePushToTalk.js';
@@ -187,8 +186,6 @@ function AgentConversationComposer({
   const [scheduledSeed, setScheduledSeed] = useState<ScheduledMessageInitialDraft | undefined>();
   useEffect(() => { setScheduledOpen(null); setScheduledSeed(undefined); }, [tmuxSession, paneId, agentId, sessionId]);
   const [editOpen, setEditOpen] = useState(false);
-  const [favs, setFavs] = useState(() => loadFavs('agent'));
-  const [layout, setLayout] = useState(() => loadShortcutLayout('chat'));
   const ref = useRef<HTMLTextAreaElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   // A native picker may return after navigation or a temporary permission revoke/regrant.
@@ -298,14 +295,8 @@ function AgentConversationComposer({
   const canInterrupt = capabilities?.interrupt === true;
   const currentActivity = activity ?? (busy ? 'working' : 'idle');
 
-  const refreshShortcuts = (): void => {
-    setFavs(loadFavs('agent'));
-    setLayout(loadShortcutLayout('chat'));
-  };
-  useEffect(() => { if (!editOpen) refreshShortcuts(); }, [editOpen]);
-  const quickReplies = applyShortcutLayout(mergeShortcuts(
-    (shortcuts || DEFAULT_SERVER_SHORTCUTS).chat, favs, 'chat',
-  ), layout).filter((item) => item.kind !== 'key');
+  const quickReplies = useChatShortcuts((shortcuts || DEFAULT_SERVER_SHORTCUTS).chat, editOpen)
+    .filter((item) => item.kind !== 'key');
 
   const deferText = (text: string): void => {
     const pending = getConversationDraftEntry(agentId, sessionId).pending;
@@ -680,7 +671,7 @@ function AgentConversationComposer({
         <ScheduledMessagesSheet key={scheduledScopeKey} scope={scheduledScope} run={scheduledRun} controller={{ ...scheduled, snapshot: scheduled.sheetSnapshot }} {...(scheduledSeed ? { initialDraft: scheduledSeed } : {})} onClose={() => setScheduledOpen(null)} />
       </OverlayPortal>}
       {editOpen && <CmdFavEditor variant="chat" presets={(shortcuts || DEFAULT_SERVER_SHORTCUTS).chat}
-        onChange={refreshShortcuts} onClose={() => setEditOpen(false)} />}
+        onChange={refreshChatShortcuts} onClose={() => setEditOpen(false)} />}
     </div>
   );
 }

@@ -1563,7 +1563,7 @@ describe('App project guideline file viewer',()=>{
   });
   it.each(['minimize','Back'])('opens a project-root guideline without any terminal and returns by %s with draft and scroll intact',async mode=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
-    expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBar.props).toBeNull();
+    expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBar.props?.projectHome?.active).toBe(true);
     fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
     expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/AGENTS.md');expect(document.querySelector('.file-sheet.open .doc-loading')).toBeTruthy();
     expect(document.querySelector('.project-settings-guideline-sheet')).toBeNull();
@@ -2260,13 +2260,16 @@ describe('App management dimensions', () => {
     expect(a.dataset.active).toBe('true');
     fireEvent.keyDown(document.body,{key:'x'});
     expect(terminal.forwardPageKey).toHaveBeenCalledOnce();
-    fireEvent.click(within(a).getByRole('button',{name:'编辑终端草稿'}));
-    expect(requiredElement(document,'.pane-draft').hidden).toBe(false);
-    expect(a.dataset.sendTarget).toBe('true');
+    fireEvent.click(requiredElement(a,'.pane-draft-trigger'));
+    expect(requiredElement(a,'.pane-draft-area').hidden).toBe(false);
+    expect(requiredElement(b,'.pane-draft-area').hidden).toBe(true);
     fireEvent.pointerDown(b,{button:0});
     act(() => terminal.byPane.get('%2')?.onInputFocusChange?.(true));
     expect(b.dataset.active).toBe('true');
-    expect(a.dataset.sendTarget).toBe('true');
+    fireEvent.keyDown(document.body,{key:'Enter',shiftKey:true});
+    expect(requiredElement(a,'.pane-draft-area').hidden).toBe(false);
+    expect(requiredElement(b,'.pane-draft-area').hidden).toBe(false);
+    const secondDraft = requiredElement(b,'[data-testid="dock-input"]');
     expect(requiredElement(a,'[data-testid="terminal-pane"]')).toBe(first);
     act(() => terminal.byPane.get('%2')?.onInputData?.('%2','x'));
     await flush();
@@ -2282,8 +2285,9 @@ describe('App management dimensions', () => {
     api.getPanes.mockResolvedValue([{...stalePanes[1],left:0,width:80,active:true}]);
     await flush(5000);
     expect(view.container.querySelectorAll('.desktop-cell')).toHaveLength(1);
-    expect(requiredElement(document,'.pane-draft').hidden).toBe(false);
-    expect(requiredElement(document,'.pane-draft [data-testid="dock-input"]').dataset.inputAllowed).toBe('false');
+    expect(requiredElement(document,'.pane-draft-area').hidden).toBe(false);
+    expect(screen.getByTestId('dock-input')).toBe(secondDraft);
+    expect(secondDraft.dataset.inputAllowed).toBe('true');
   });
 
   it('exposes only the selected Rex layer and releases hidden terminal readers',async()=>{
@@ -2640,8 +2644,8 @@ describe('App management dimensions', () => {
     await renderApp();
 
     await act(async () => { await windowBarProps().onManageWindow(loneWindow); });
-    expect(screen.getByRole('button', { name: /左右分屏/ }).closest('.sheet-row'))
-      .toBe(screen.getByRole('button', { name: /上下分屏/ }).closest('.sheet-row'));
+    expect(within(requiredElement(document,'.action-sheet')).getByRole('button', { name: /左右分屏/ }).closest('.sheet-row'))
+      .toBe(within(requiredElement(document,'.action-sheet')).getByRole('button', { name: /上下分屏/ }).closest('.sheet-row'));
     api.getWindows.mockResolvedValueOnce([{ ...loneWindow, width: 81 }]);
     api.getPanes.mockResolvedValueOnce([{ ...lonePane[0], width: 81 }]);
     await act(async () => {
@@ -2932,9 +2936,9 @@ describe('App management dimensions', () => {
   it('resizes the selected side-by-side pane and restores only its saved split ratio', async () => {
     await renderManagedSession();
     await act(async () => { await windowBarProps().onManagePane('%1'); });
-    const horizontalSplitRow = screen.getByRole('button', { name: /左右分屏/ }).closest('.sheet-row');
+    const horizontalSplitRow = within(requiredElement(document,'.action-sheet')).getByRole('button', { name: /左右分屏/ }).closest('.sheet-row');
     expect(horizontalSplitRow).not.toBeNull();
-    expect(horizontalSplitRow).toBe(screen.getByRole('button', { name: /上下分屏/ }).closest('.sheet-row'));
+    expect(horizontalSplitRow).toBe(within(requiredElement(document,'.action-sheet')).getByRole('button', { name: /上下分屏/ }).closest('.sheet-row'));
     expect(screen.getByText(/无法单独调整高度。请在窗口管理中调整窗口高度。/)).toBeTruthy();
 
     api.getPanes.mockResolvedValueOnce(stalePanes.map((pane) => (
@@ -3133,8 +3137,8 @@ describe('App management dimensions', () => {
     await flush(5_000);
     expect(screen.getByText('Louie MacBook 正在控制尺寸，暂无法修改')).toBeTruthy();
     expect(sizeButtons().every(button => button.matches(':disabled'))).toBe(true);
-    expect(screen.getByRole('button', { name: '左右分屏' }).matches(':enabled')).toBe(true);
-    expect(screen.getByRole('button', { name: '上下分屏' }).matches(':enabled')).toBe(true);
+    expect(within(requiredElement(document,'.action-sheet')).getByRole('button', { name: '左右分屏' }).matches(':enabled')).toBe(true);
+    expect(within(requiredElement(document,'.action-sheet')).getByRole('button', { name: '上下分屏' }).matches(':enabled')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
     fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏布局' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
@@ -6031,7 +6035,7 @@ describe('project role Window prepare and atomic publication',()=>{
 
 describe('project ordinary terminal composition',()=>{
  function projectResourcePanel(){
-  expect(windowBar.props).toBeNull();
+  if (windowBar.props) expect(windowBar.props.desktop && windowBar.props.projectHome?.active).toBe(true);
   return screen.getByRole('region',{name:'项目'});
  }
  it('shows and updates current list status and time on the project home', async()=>{
@@ -6351,6 +6355,25 @@ describe('project ordinary terminal composition',()=>{
  it('restores a stable terminal selection in the shared WindowBar and Terminal without a role guide',async()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
+ });
+ it('keeps the desktop picker on project home and selects members below a separate home row',async()=>{
+   localStorage.setItem('tw_keyboard_mode','desktop');
+   windowBar.renderNavigation = true;
+   const {view, terminalResource} = await terminalFixture();
+   const slot = requiredElement(view.container,'#desktop-window-slot');
+   const trigger = () => requiredElement(slot,'.window-picker-trigger');
+   fireEvent.click(trigger());
+   expect(requiredElement(slot,'.dd-menu > :first-child [data-project-home]').textContent).toContain('项目首页');
+   expect(slot.querySelector('.dd-menu > hr:nth-child(2)')).toBeTruthy();
+   fireEvent.click(requiredElement(slot,'[data-project-home]'));
+   await flush();
+   expect(trigger().textContent).toContain('项目首页');
+   fireEvent.click(trigger());
+   expect(requiredElement(slot,'[aria-current=true]').hasAttribute('data-project-home')).toBe(true);
+   fireEvent.click(requiredElement(slot,`[data-win="${terminalResource.id}"]`));
+   await flush();
+   expect(trigger().textContent).toContain('debug');
+   expect(slot.querySelector('.dd-menu')).toBeNull();
  });
  it.each(['success','failure'])('publishes project window tabs together after a slower agent list (%s)', async outcome => {
   localStorage.setItem('tw_keyboard_mode','mobile');

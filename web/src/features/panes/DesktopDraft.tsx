@@ -1,100 +1,106 @@
-import {useImperativeHandle, useMemo, useRef, useState, type MutableRefObject} from 'react';
+import {useImperativeHandle, useMemo, useRef, useState, type MutableRefObject, type PointerEvent} from 'react';
 import {flushSync} from 'react-dom';
 import BottomDock, {type BottomDockHandle, type BottomDockProps} from '../../components/BottomDock.js';
-import {XIcon} from '../../components/icons.js';
-import {terminalPaneLabel} from '../../terminalSessions.js';
+import {KeyboardIcon} from '../../components/icons.js';
 import {t} from '../../i18n';
-import {desktopGeometry} from './desktopGeometry.js';
-import type { HostPane } from '../../workspace/types.js';
+import './desktopDraft.css';
 
-export interface DraftGrid {
-  panes: HostPane[];
-  failed: (id:string,error:unknown) => void;
-  writable: (id: string) => boolean;
-  dispatch: (id:string, type:'key'|'text', value:string) => void;
-  highlight: (id:string | null) => void;
-  open: MutableRefObject<((pane:string) => void) | null>;
+type Geometry = {right:number; bottom:number; width:number; height?:number};
+const clamp = (value:number, min:number, max:number) => Math.max(0, Math.min(max, Math.max(min, value)));
+
+// Anchor at the lower right so extra lines grow upward. Start each gesture
+// from the visible, clamped box, even after a split or sidebar resize.
+function useFloatingDraft() {
+  const panel = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<Geometry>({right:0,bottom:0,width:420});
+  const drag = useRef<{x:number;y:number;resize:boolean;start:Required<Geometry>}>();
+  const begin = (event:PointerEvent<HTMLDivElement>, resize:boolean) => {
+    const node = panel.current;
+    if (!node?.parentElement || event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const bounds = node.parentElement.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    drag.current = {x:event.clientX,y:event.clientY,resize,start:{
+      right:bounds.right-rect.right,bottom:bounds.bottom-rect.bottom,width:rect.width,height:rect.height,
+    }};
+  };
+  const move = (event:PointerEvent<HTMLDivElement>) => {
+    const host = panel.current?.parentElement;
+    if (!host || !drag.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const {x,y,resize,start} = drag.current;
+    const dx = x-event.clientX, dy = y-event.clientY;
+    if (resize) {
+      setBox({...start,
+        width:clamp(start.width+dx,220,host.clientWidth-start.right),
+        height:clamp(start.height+dy,128,host.clientHeight-start.bottom),
+      });
+    } else {
+      setBox(previous => ({...previous,
+        right:clamp(start.right+dx,0,host.clientWidth-start.width),
+        bottom:clamp(start.bottom+dy,0,host.clientHeight-start.height),
+      }));
+    }
+  };
+  const gesture = (resize:boolean) => ({
+    onPointerDown:(event:PointerEvent<HTMLDivElement>) => begin(event,resize),
+    onPointerMove:move,
+    onLostPointerCapture:() => { drag.current = undefined; },
+  });
+  return {panel,box,gesture};
 }
 
-type Destination = {origin:string;target:string};
-export function DesktopDraft({dockRef,grid,scope,record,...dock}: BottomDockProps & {
-  dockRef: MutableRefObject<BottomDockHandle | null>; grid?: DraftGrid | undefined; scope:string;
-  record: (text:string,submitted:boolean,pane:string) => void;
+export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
+  dockRef: MutableRefObject<BottomDockHandle | null>; scope:string;
 }) {
-  const insertOwner = useMemo(() => ({}), [scope, dock.pane, dock.access?.allowed]);
+  const insertOwner = useMemo(() => ({}), [scope,dock.pane,dock.access?.key,dock.access?.allowed]);
   const inner = useRef<BottomDockHandle | null>(null);
-  const [request, setRequest] = useState<Destination | null>(null);
+  const [open,setOpen] = useState(false);
   const [sending,setSending] = useState(false);
-  const [map,setMap] = useState(false);
-  const origin = request?.origin ?? dock.pane;
-  const target = request?.target ?? dock.pane;
-  const valid = grid ? grid.writable(target) : target === dock.pane && dock.access?.allowed !== false;
-  const choices = grid?.panes.filter(item => grid.writable(item.id)) ?? [];
-  const show = (id:string) => {
-    if (sending) return false;
-    if (grid ? !grid.writable(id) : dock.access?.allowed === false) return false;
-    if (!request || origin !== id) {
-      flushSync(() => {
-        setMap(false);
-        setRequest({origin:id,target:id});
-        grid?.highlight(id);
-      });
-    }
+  const {panel,box,gesture} = useFloatingDraft();
+  const writable = !!dock.pane && dock.access?.allowed !== false;
+  const show = () => {
+    if (!writable) return false;
+    flushSync(() => setOpen(true));
     return true;
   };
   const dismiss = (restore:boolean) => {
-    setRequest(null);
-    setMap(false);
-    grid?.highlight(null);
+    setOpen(false);
     if (restore) dock.onReturnToTerminal?.();
   };
   const insert = (text:string) => {
-    if (!show(dock.pane) || !inner.current) return false;
-    if (request && origin === dock.pane && target !== origin) {
-      flushSync(() => {setRequest({origin,target:origin});grid?.highlight(origin);});
-    }
+    if (!show() || !inner.current) return false;
     if (inner.current.insert) return inner.current.insert(text);
     inner.current.fill(text);
     return true;
   };
-  const focus = (id:string) => { if (show(id)) inner.current?.focusComposer(); };
-  useImperativeHandle(grid?.open ?? null, () => focus);
+  const focus = () => { if (show()) inner.current?.focusComposer(); };
   useImperativeHandle(dockRef, () => ({
     fill:insert,insert,insertOwner,keepKeyboardForGesture:() => false,hideKeyboard:() => inner.current?.hideKeyboard?.(),
-    composerFocused:() => !!inner.current?.composerFocused?.(), focusComposer:() => focus(dock.pane),
+    composerFocused:() => !!inner.current?.composerFocused?.(), focusComposer:focus,
   }));
-  const label = (id:string) => {
-    const index = grid?.panes.findIndex(item => item.id === id) ?? -1;
-    const pane = grid?.panes[index];
-    return pane ? (index+1) + ' · ' + terminalPaneLabel(pane) : t('settings.group_terminal');
-  };
-  const draftKey = 'tw_terminal_draft:' + JSON.stringify([scope,origin]);
-  return <div className="pane-draft" hidden={!request} onKeyDownCapture={event => {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing && map) {
-      event.preventDefault();event.stopPropagation();setMap(false);
-    }
-  }}>
-    <div className="pane-draft-head">
-      {grid && <button type="button" disabled={sending || (choices.length < 2 && valid)} aria-expanded={map}
-        onClick={() => setMap(!map)}>{valid ? label(target) : t('terminal.paneMissing')}{choices.length > 1 && ' ▾'}</button>}
-      <button type="button" disabled={sending} aria-label={t('common.close')} onClick={() => dismiss(true)}><XIcon/></button>
-      {grid && map && <div className="pane-target-map" role="group" aria-label={t('drawer.paneSwitcher')}>
-        {desktopGeometry(grid.panes).cells.map(({pane,x,y,width,height}) =>
-          <button key={pane.id} type="button" aria-pressed={pane.id === target} disabled={sending || !grid.writable(pane.id)}
-            style={{left:x*100+'%',top:y*100+'%',width:width*100+'%',height:height*100+'%'}}
-            onClick={() => { setMap(false);setRequest({origin,target:pane.id});grid.highlight(pane.id);inner.current?.focusComposer(); }}>
-            {label(pane.id)}
-          </button>)}
-      </div>}
+  const draftKey = 'tw_terminal_draft:' + JSON.stringify([scope,dock.pane]);
+  return <>
+    {!open && writable && <button type="button" className="pane-draft-trigger" title={t('dock.input.enterDraft')}
+      aria-label={t('dock.kbdShow')} aria-keyshortcuts="Shift+Enter" onClick={focus}><KeyboardIcon/></button>}
+    <div className="pane-draft-area" hidden={!open}>
+      <div ref={panel} className="pane-draft" style={{
+        width:box.width,height:box.height,marginRight:'min('+box.right+'px, max(0px, 100% - '+box.width+'px))',
+      }}>
+        <div className="pane-draft-head">
+          <div className="pane-draft-grip" {...gesture(false)} />
+          <div className="pane-draft-resize" {...gesture(true)} />
+          <button type="button" disabled={sending} aria-label={t('dock.kbdHide')} onClick={() => dismiss(true)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
+          </button>
+        </div>
+        {open && !writable && <div role="status" className="pane-draft-unavailable">{t('dock.input.unavailable')}</div>}
+        <BottomDock {...dock} key={draftKey} ref={inner} draftKey={draftKey}
+          onDraftSubmitting={setSending}
+          onDraftSubmitted={() => dismiss(!!panel.current?.contains(document.activeElement))}
+          onDraftDismiss={() => {if (!sending) dismiss(true);}}/>
+      </div>
+      <div aria-hidden="true" style={{height:box.bottom}}/>
     </div>
-    <BottomDock {...dock} key={draftKey} ref={inner} pane={target} draftKey={draftKey}
-      cwd={grid ? grid.panes.find(p => p.id === target)?.cwd ?? null : dock.cwd ?? null}
-      access={{key:grid ? target : dock.access?.key ?? target,allowed:valid}}
-      {...(grid ? {onInputError:(error:unknown) => grid.failed(target,error)} : {})}
-      onKey={grid ? key => grid.dispatch(target,'key',key) : dock.onKey}
-      onText={grid ? text => grid.dispatch(target,'text',text) : dock.onText}
-      onDraftSubmitting={setSending}
-      onDraftSubmitted={() => dismiss(document.activeElement?.matches('.pane-draft textarea') ?? false)}
-      onDraftDismiss={() => {if (!sending) dismiss(true);}} onSent={(text,submitted=true) => record(text,submitted,target)}/>
-  </div>;
+  </>;
 }

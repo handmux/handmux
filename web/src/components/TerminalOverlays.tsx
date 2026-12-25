@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { PaneStatusHost } from '../features/panes/PaneStatusHost.js';
+import { useContext, useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent } from 'react';
 import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { expandToLines, expandToParagraph } from '../terminalSelection.js';
 import type {
@@ -74,36 +76,56 @@ export interface TerminalOverlaysProps {
   termRef: MutableRefObject<SelectionTerminal | null>;
 }
 
-export default function TerminalOverlays({
-  desktop = false,
-  statusAction,
-  ready,
-  connectionInfo,
-  configuredTransport,
-  transportFallback,
-  transportOpen,
-  transportNow,
-  onTransportToggle,
-  connected,
-  inputFailure,
-  inputNotice,
-  dbgVisible,
-  dbg,
-  scrollInfo,
-  selInfo,
-  onResume,
-  altScreen,
-  clipHint,
-  onDismissClipHint,
-  onPageScroll,
-  onFitScreen,
-  locateOn,
-  onToggleLocate,
-  selUI,
-  onCopy,
-  selActionsRef,
-  termRef,
-}: TerminalOverlaysProps) {
+function PaneStatus({ready, connected, connectionInfo, transportOpen, onTransportToggle,
+  selInfo, scrollInfo, statusAction, inputNotice, inputFailure, transportFallback}: TerminalOverlaysProps) {
+  const activity = selInfo || (connected && !statusAction && !inputNotice && scrollInfo);
+  if (activity) return <span className="pane-activity" title={activity}>{activity}</span>;
+  if (statusAction || inputNotice || inputFailure === 'pane-missing') return null;
+  if (!connected) return <span className="pane-reconnecting" role="status">{t('terminal.reconnecting')}</span>;
+  if (!ready || !connectionInfo) return null;
+  const {mode, quality, rttMs} = connectionInfo;
+  const latency = rttMs == null ? '— ms' : rttMs + ' ms';
+  const label = [t(`terminal.transport_${mode}`), t(`terminal.connection_${quality}`), latency].join(' · ');
+  return <button type="button" className="pane-connection" data-mode={mode} data-quality={quality}
+    data-fallback={!!transportFallback || undefined} aria-label={label} title={label}
+    aria-expanded={transportOpen} aria-haspopup="dialog" onClick={onTransportToggle}>
+    <span aria-hidden="true" className="pane-connection-dot"/>
+    <span>{mode === 'snapshot' ? t('terminal.transport_snapshot') : latency}</span>
+  </button>;
+}
+
+export default function TerminalOverlays(props: TerminalOverlaysProps) {
+  const statusHost = useContext(PaneStatusHost);
+  const {
+    desktop = false,
+    statusAction,
+    ready,
+    connectionInfo,
+    configuredTransport,
+    transportFallback,
+    transportOpen,
+    transportNow,
+    onTransportToggle,
+    connected,
+    inputFailure,
+    inputNotice,
+    dbgVisible,
+    dbg,
+    scrollInfo,
+    selInfo,
+    onResume,
+    altScreen,
+    clipHint,
+    onDismissClipHint,
+    onPageScroll,
+    onFitScreen,
+    locateOn,
+    onToggleLocate,
+    selUI,
+    onCopy,
+    selActionsRef,
+    termRef,
+  } = props;
   const [pagerPreference, setPagerPreference] = useState(readPagerPreference);
   const pagerPreferenceRef = useRef(pagerPreference);
   const pagerDragRef = useRef<PagerDrag | null>(null);
@@ -161,7 +183,8 @@ export default function TerminalOverlays({
   return (
     <>
       {!ready && <LensBoot hint={t('boot.loading')} />}
-      {ready && connected && !scrollInfo && !selInfo && !statusAction && connectionInfo && (
+      {statusHost && createPortal(<PaneStatus {...props}/>,statusHost)}
+      {!statusHost && ready && connected && !scrollInfo && !selInfo && !statusAction && connectionInfo && (
         <div className={`terminal-connection is-${connectionInfo.quality}`}>
           <button type="button"
             className={`terminal-connection__tag terminal-connection__summary is-${connectionInfo.mode}`}
@@ -178,7 +201,7 @@ export default function TerminalOverlays({
           </button>
         </div>
       )}
-      {transportOpen && connectionInfo && (
+      {transportOpen && connectionInfo && (!statusHost || connected) && (
         <div className="terminal-transport-popover" role="dialog"
           aria-label={t('terminal.transport_detail_title')}>
           <div className="terminal-transport-popover__title">{t('terminal.transport_detail_title')}</div>
@@ -212,7 +235,7 @@ export default function TerminalOverlays({
           )}
         </div>
       )}
-      {(inputNotice || !connected) && !statusAction && !selInfo && (
+      {(inputNotice || (!connected && (!statusHost || inputFailure === 'pane-missing'))) && !statusAction && !selInfo && (
         <div className="term-banner term-banner--err" role={inputNotice ? 'status' : undefined}>
           ⚠ {t(inputNotice ?? (inputFailure === 'pane-missing' ? 'terminal.paneMissing' : 'terminal.disconnected'))}
         </div>
@@ -222,8 +245,8 @@ export default function TerminalOverlays({
         className="term-banner term-banner--hist term-banner--action" onClick={statusAction.onAction}>
         {statusAction.label}{' · '}{statusAction.actionLabel}
       </button>:<div className="term-banner term-banner--hist">{statusAction.label}</div>)}
-      {connected && !inputNotice && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
-      {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
+      {!statusHost && connected && !inputNotice && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
+      {!statusHost && selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
       {clipHint && !inputNotice && !selInfo && !statusAction && !scrollInfo && (
         // Full-screen app taller than this grid: one non-blocking strip that names the numbers and the
         // existing 「适配高度」 escape hatch. Dismissable; the pager underneath is what actually fits it.

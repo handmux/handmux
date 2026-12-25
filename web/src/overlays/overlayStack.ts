@@ -5,7 +5,6 @@ export interface OverlayStackEntry {
   readonly channel: OverlayStackChannel;
   readonly invoke: () => void;
   readonly page?: boolean;
-  readonly preserveInput?: boolean;
 }
 
 let nextOverlayId = 1;
@@ -59,11 +58,6 @@ export function overlayStackSize(channel: OverlayStackChannel): number {
 
 export function overlayStackActive(): boolean {
   return overlayStack.some(entry => !entry.page);
-}
-
-// Hover previews own Escape like other overlays but leave the underlying editor active.
-export function overlayStackOwnsInput(): boolean {
-  return overlayStack.some(entry => !entry.page && !entry.preserveInput);
 }
 
 export function subscribeOverlayStack(subscriber: () => void): () => void {

@@ -26,6 +26,9 @@
 #desktop-window-slot .window-picker-trigger { max-width: 100%; gap: 6px; font-weight: 600; }
 #desktop-window-slot .window-picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #desktop-window-slot .window-picker .dd-menu { width: min(320px, calc(100vw - 16px)); max-height: min(480px, 70dvh); overflow-y: auto; }
+#desktop-window-slot .window-picker hr { margin: 4px 8px; border: 0; border-top: 1px solid #ffffff24; }
+#desktop-window-slot :is(.window-picker-trigger, [data-project-home] .win-title) > svg { width: 17px; height: 17px; flex: none; }
+#desktop-window-slot .window-picker-row .win-tab > svg { width: 16px; height: 16px; flex: none; margin-left: auto; }
 #desktop-window-slot .window-picker-row { display: flex; align-items: center; }
 #desktop-window-slot .window-picker-row .win-tab { flex: 1; min-width: 0; justify-content: flex-start; text-align: left; }
 #desktop-window-slot .window-picker-row .win-title { min-width: 0; gap: 8px; white-space: normal; overflow-wrap: anywhere; }

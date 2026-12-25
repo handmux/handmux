@@ -1,3 +1,4 @@
+import {PaneStatusHost} from '../features/panes/PaneStatusHost.js';
 import {useDesktopScale} from '../features/panes/useDesktopScale.js';
 import {DesktopGrid, type DesktopContext} from '../features/panes/DesktopGrid.js';
 import {usePaneTools} from '../features/panes/PaneTools.js';
@@ -89,12 +90,11 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
       setLens(value);
       if (displayWorkspace) localStorage.setItem('tw_lens_' + displayWorkspace.paneId,value);
     },
-    edit:desktopContext.surface.projectCarrierWritable ? desktopContext.input.focusDraft : undefined,
     actions:rootView === 'session' && desktopContext.surface.terminalCapabilities.manage
       ? desktopContext.terminalManagement.paneManagement : undefined,
   });
   return (<>
-      {rootView === 'project' && selectedProjectItem && selectedProjectItem.kind !== 'project' &&
+      {rootView === 'project' && selectedProjectItem && (layout.device === 'desktop' || selectedProjectItem.kind !== 'project') &&
         <ProjectWindowBar tabs={projectTabs} management={projectManagement} selectProjectItem={selectProjectItem}
           selectedProject={selectedProject} selectedProjectItem={selectedProjectItem} returnToProject={returnToProject}
           desktop={layout.device === 'desktop'} currentPaneId={current?.paneId ?? ''} selectPane={selectPane} lens={lens}
@@ -146,6 +146,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
             ctx={desktopContext} current={displayWorkspace}/> : <>
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
           <div ref={solo} onContextMenu={standalone ? paneTools.onContextMenu : undefined} className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
+            <PaneStatusHost.Provider value={paneTools.statusHost}>
             <PaneSurfaceHost
               ownerKey={paneSurfaceOwnerKey}
               controlsKey={paneSurfaceControlsKey}
@@ -164,7 +165,8 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
           )}
               controls={placeholderPane ? null : chatLens ? (
               conversationDock
-          ) : !projectAgent.selection ? terminalDock : null} />
+          ) : standalone || !projectAgent.selection ? terminalDock : null} />
+            </PaneStatusHost.Provider>
             {standalone && !placeholderPane && paneTools.toolbar}
           </div></>}
         </>
@@ -176,6 +178,6 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
       ) : (
         <button className="empty-cta" onClick={openDrawer}>{t('app.selectSessionHint')}</button>
       )}
-      {rootView === 'project' && projectAgent.selection?.roleId && lens === 'terminal' && terminalDock}
+      {!desktopContext.preferences.desktopInput && rootView === 'project' && projectAgent.selection?.roleId && lens === 'terminal' && terminalDock}
     </>);
 }

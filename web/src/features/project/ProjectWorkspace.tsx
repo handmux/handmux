@@ -42,7 +42,7 @@ export function ProjectWindowBar({
   onLensChange,
 }: WorkspaceProps & {
   selectedProject: Project | null;
-  selectedProjectItem: Exclude<ProjectItemSelection, { kind: 'project' }>;
+  selectedProjectItem: ProjectItemSelection;
   returnToProject(): void;
   selectPane(paneId: string): void;
   desktop: boolean;
@@ -61,6 +61,7 @@ export function ProjectWindowBar({
   return (
     <WindowBar
       desktop={desktop}
+      projectHome={{active: selectedProjectItem.kind === 'project', select: returnToProject}}
       windows={projectWindowsLoading ? [] : projectWindows}
       windowsLoading={projectWindowsLoading}
       leading={

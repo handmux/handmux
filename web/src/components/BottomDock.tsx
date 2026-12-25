@@ -34,6 +34,7 @@ import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import { t } from '../i18n';
 import { MODIFIERS, modActive, consumeMods, withMods } from '../keybarKeys.js';
 import type { ModifierStateMap } from '../keybarKeys.js';
+import { refreshChatShortcuts, useChatShortcuts } from '../hooks/useChatShortcuts.js';
 import { DEFAULT_SERVER_SHORTCUTS, mergeShortcuts, shortcutIdentity } from '../shortcutMerge.js';
 import type { ServerShortcuts, ShortcutItem } from '../shortcutMerge.js';
 import { applyShortcutLayout, loadShortcutLayout } from '../shortcutLayout.js';
@@ -237,17 +238,8 @@ function BottomDock({
   const [panelOpen, setPanelOpen] = useState(false);
   useLayoutEffect(() => { setPanelOpen(false); }, [accessOwner]);
   const serverShortcuts: ServerShortcuts = shortcuts ?? DEFAULT_SERVER_SHORTCUTS;
-  // The chat page's horizontal quick-command bar reads the agent 常用 list plus its device-local layout.
-  const [favs, setFavs] = useState<ShortcutItem[]>(() => loadFavs('agent'));
-  const [chatLayout, setChatLayout] = useState(() => loadShortcutLayout('chat'));
-  // `chatEditOpen` is the chat page's ⚙ editor sheet (mirrors the command page's ⚙). Reload the agent list
-  // whenever either it or the history panel closes so add/edit/delete/reorder flow straight into the bar.
   const [chatEditOpen, setChatEditOpen] = useState(false);
-  const refreshChatShortcuts = () => {
-    setFavs(loadFavs('agent'));
-    setChatLayout(loadShortcutLayout('chat'));
-  };
-  useEffect(() => { if (!panelOpen && !chatEditOpen) refreshChatShortcuts(); }, [panelOpen, chatEditOpen]);
+  const chatShortcuts = useChatShortcuts(serverShortcuts.chat, panelOpen || chatEditOpen);
   // Command mode has its OWN saved commands (separate from the agent list), split into a GLOBAL list
   // (shown first, grey) and a PER-WINDOW list (shown after, green) — both in the command page's quick-bar.
   // `cmdEditOpen` is the ⚙ editor sheet; reload BOTH lists whenever it closes (or the window changes) so
@@ -267,9 +259,6 @@ function BottomDock({
     if (cmdEditOpen) return;
     refreshCommandShortcuts();
   }, [cmdEditOpen, windowId]);
-  const chatShortcuts: ShortcutItem[] = applyShortcutLayout(
-    mergeShortcuts(serverShortcuts.chat, favs, 'chat'), chatLayout,
-  );
   const commandShortcuts: ShortcutItem[] = applyShortcutLayout(
     mergeShortcuts(serverShortcuts.command, cmdFavs, 'command'), commandLayout,
   );
@@ -406,6 +395,9 @@ function BottomDock({
   // One instant resize per change = one clean repaint. No React renders fire during a finger drag, so the
   // height holds steady through the whole swipe — the terminal doesn't move until the page actually commits.
   const syncPagerHeight = () => {
+    // A floating desktop editor has a single flex page. Mirroring its height
+    // while collapsed would pin the newly opened pager to zero.
+    if (desktopUnified && draftKey) return;
     const pager = pagerRef.current;
     if (!pager) return;
     const active = pager.querySelector<HTMLElement>(

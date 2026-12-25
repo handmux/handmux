@@ -1,0 +1,50 @@
+.pane-draft-trigger {
+  position:absolute; z-index:15; bottom:10px; right:10px; display:grid; place-items:center;
+  width:36px; height:36px; border-radius:50%; border:1px solid #ffffff30; padding:0;
+  background:#30343b; color:#f5f7fa; box-shadow:0 2px 8px #0005; opacity:.35; cursor:pointer;
+}
+.pane-draft-trigger svg { width:22px; height:22px; }
+.pane-draft-trigger:has(+ .pane-draft-area .input-text:not(:placeholder-shown))::after {
+  content:""; position:absolute; top:0; right:0; width:8px; height:8px;
+  border:1px solid #24272c; border-radius:50%; background:#57aaff;
+}
+/* The trailing spacer gives way before the editor when its pane shrinks. */
+.pane-draft-area:not([hidden]) {
+  position:absolute; inset:8px; z-index:15; display:flex; flex-direction:column;
+  justify-content:flex-end; align-items:flex-end; pointer-events:none;
+}
+.pane-draft {
+  flex:none; display:flex; flex-direction:column; min-height:0; max-height:100%; max-width:100%;
+  background:#2a2b2e; box-shadow:0 3px 20px #0006; border:1px solid #ffffff26; border-radius:13px;
+  pointer-events:auto; opacity:.4;
+}
+.pane-draft-trigger:is(:hover,:focus-visible), .pane-draft:is(:hover,:focus-within) { opacity:1; }
+@media (prefers-reduced-motion:no-preference) {
+  .pane-draft-trigger,.pane-draft {transition:opacity .14s;}
+}
+.pane-draft-unavailable { padding:0 10px; font-size:12px; color:#ffc983; }
+.pane-draft-head { position:relative; flex:none; height:24px; color:#c8d9ed; }
+.pane-draft-head button {
+  position:absolute; inset:0 0 0 auto; width:32px; border:0; border-radius:8px; padding:0;
+  display:grid; place-items:center; color:inherit; background:transparent; cursor:pointer;
+}
+.pane-draft-head button:hover { background:#ffffff14; }
+.pane-draft-grip,.pane-draft-resize {
+  position:absolute; inset:0; display:grid; place-items:center; touch-action:none; user-select:none; cursor:grab;
+}
+.pane-draft-grip:active { cursor:grabbing; }
+.pane-draft-grip::after { content:""; width:34px; height:4px; border-radius:4px; background:#ffffff52; }
+.pane-draft-resize { right:auto; width:24px; cursor:nwse-resize; }
+.pane-draft-resize::after {
+  content:""; width:7px; height:7px; border:solid #ffffff52; border-width:2px 0 0 2px; border-radius:3px 0 0;
+}
+.pane-draft :is(.bottom-dock,.dock-left,.dock-pager,.dock-track,.dock-page.chat,.input-wrap) {
+  flex:1 1 auto; min-height:0;
+}
+.pane-draft .bottom-dock { border-radius:0 0 12px 12px; overflow:auto; }
+.pane-draft .dock-pager, .pane-draft .dock-page.chat { display:flex; flex-direction:column; }
+.pane-draft .dock-left .dock-pager { min-height:82px; }
+.pane-draft .dock-track { align-items:stretch; }
+.pane-draft .quick-bar { flex:none; }
+.pane-draft .dock-page .input-wrap { min-height:44px; }
+.pane-draft .input-text { min-height:100%; max-height:100%; }
