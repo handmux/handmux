@@ -1842,17 +1842,13 @@ div.workspace-restore-errors { padding-left: 10px; }
    (the ⌨ key focuses it to pop the system keyboard); each keystroke then streams into the pane. */
 .cmd-capture { position: absolute; left: 0; bottom: 0; width: 2px; height: 2px; padding: 0; margin: 0;
   border: 0; opacity: 0; background: transparent; color: transparent; }
-/* 快捷栏:药丸上方一行。左侧两个固定项(添加附件·历史记录)+ 右侧可横滑的自定义命令 chip。
-   两组样式刻意区分:固定项=实心填充小方块(纯文字、稍亮)、命令=描边圆药丸(灰字)。 */
-.quick-bar { display: flex; align-items: stretch; gap: 6px; padding: 0 2px 6px; }
-.quick-fixed { flex: none; display: flex; gap: 6px; padding-right: 7px;
-  border-right: 1px solid #33363d; } /* 竖分隔线,进一步分开固定区与命令区 */
-/* 固定项 = 功能键(上传/历史):图标+文字,填充的浅灰实心底 + 细边,比彩色命令区更"实"、更显眼,一眼是按钮。 */
-.quick-fix { flex: none; display: inline-flex; align-items: center; gap: 5px;
+/* Tools, shortcuts and settings share one horizontal scroll area on each page. */
+.quick-bar { display: flex; align-items: stretch; padding: 0 2px 6px; }
+.quick-fix { white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 5px;
   border: 1px solid #4a4f59; border-radius: 9px; background: #383c44; color: #eaedf2;
   font: inherit; font-size: 13.5px; font-weight: 600; padding: 7px 11px; line-height: 1;
   touch-action: manipulation; -webkit-user-select: none; user-select: none; }
-.quick-fix:is(.idea-entry, .scheduled-shortcut) { justify-content: center; white-space: nowrap; }
+.quick-fix:is(.idea-entry, .scheduled-shortcut) { justify-content: center; }
 .quick-fix svg { width: 15px; height: 15px; display: block; color: #aeb6c2; }
 .quick-fix:active { background: #454a54; }
 .quick-fix:disabled { opacity: .4; }
@@ -1891,8 +1887,7 @@ div.workspace-restore-errors { padding-left: 10px; }
    a regular editor instead of a large mobile pill. Mobile retains the original touch-sized geometry. */
 .bottom-dock.desktop-unified { padding: 6px 8px; }
 .bottom-dock.desktop-unified .dock-left { gap: 0; }
-.desktop-unified .quick-bar { gap: 5px; padding: 0 0 6px; }
-.desktop-unified .quick-fixed { gap: 5px; padding-right: 6px; }
+.desktop-unified .quick-bar { padding: 0 0 6px; }
 .desktop-unified .quick-fix, .desktop-unified .quick-cmd {
   border-radius: 6px; padding: 6px 10px;
 }

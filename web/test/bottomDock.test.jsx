@@ -1,3 +1,4 @@
+import { IdeaEntry } from '../src/features/ideas/IdeaButton.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -104,6 +105,19 @@ const typeInto = (node, text) => act(() => {
 });
 
 describe('BottomDock', () => {
+  it('scrolls the keyboard toggle first, then text-only Ideas, with terminal commands', () => {
+    act(() => root.render(<IdeaEntry.Provider value={vi.fn()}><BottomDock pane="%1" /></IdeaEntry.Provider>));
+    const command = container.querySelector('.dock-page.command .quick-scroll');
+    expect(command.firstElementChild.matches('.quick-fix-kbd')).toBe(true);
+    expect(command.children[1].matches('.idea-entry')).toBe(true);
+    for (const page of ['command','chat']) {
+      const strip = container.querySelector('.dock-page.' + page + ' .quick-scroll');
+      expect(strip.querySelector('.idea-entry').textContent).toBe('想法');
+      expect(strip.querySelector('.idea-entry svg')).toBeNull();
+      expect(strip.lastElementChild.matches('.quick-cmd-add')).toBe(true);
+    }
+  });
+
   it.each(['switch', 'roundtrip', 'permission'])('rejects voice partial/final from the previous access owner after %s', (boundary) => {
     const props = { pane: '%voice-A', access: { key: 'voice-A', allowed: true } };
     render(props); tap(container.querySelector('.input-mic')); const final = voice.onText;

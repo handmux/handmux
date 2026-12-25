@@ -10,7 +10,7 @@ import ScheduledMessagesSheet from './ScheduledMessagesSheet.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isDraftSendKey, isImeKey } from '../keyboardEvent.js';
-import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon, ClockIcon } from './icons.jsx';
+import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon } from './icons.jsx';
 import { t } from '../i18n';
 import {
   ConversationSendError,
@@ -538,28 +538,28 @@ function AgentConversationComposer({
     <div className="chat-composer agent-conversation-composer" onPointerDown={keepComposerFocus}>
       {headerContent}
       <div className="cc-quick quick-bar">
-        <IdeaButton />
-        {tmuxSession && paneId && (conversation.descriptor === null || canSend) && <div className="quick-fixed"><button type="button" disabled={!canSend}
-          className={`quick-fix scheduled-shortcut ${scheduledExceptions ? 'scheduled-shortcut-alert' : scheduledCount > 0 ? 'scheduled-shortcut-active' : 'scheduled-shortcut-neutral'}`}
-          aria-label={scheduledLabel} onClick={() => { ref.current?.blur(); setScheduledSeed(undefined); setScheduledOpen(scheduledScopeKey); }}>
-          <ClockIcon /><span>{t('scheduled.shortcut')}</span>{scheduledCount > 0 && <span className="scheduled-shortcut-count" aria-hidden="true">{scheduledCount}</span>}
-        </button></div>}
         <div className="quick-scroll">
-        {quickReplies.map((item, index) => (
-          <button type="button" className="quick-cmd qc-reply"
-            key={`${shortcutIdentity(item)}:${index}`}
-            disabled={draftLocked || recording || (item.enter === true && sendUnavailable)} onClick={() => {
-              if (draftLockedRef.current || recordingRef.current
-                || (item.enter === true && sendUnavailable)) return;
-              if (item.enter) { void send(item.text, true); return; }
-              voiceAnchorRef.current = null;
-              setValue(item.text);
-              saveDraft(item.text);
-              requestAnimationFrame(() => ref.current?.focus());
-            }} data-direct={item.enter || undefined}>{item.text}</button>
-        ))}
-        <button type="button" className="quick-cmd quick-cmd-add" aria-label={t('chat.editTitle')}
-          onClick={() => setEditOpen(true)}><GearIcon /></button>
+          <IdeaButton />
+          {tmuxSession && paneId && (conversation.descriptor === null || canSend) && <button type="button" disabled={!canSend}
+            className={`quick-fix scheduled-shortcut ${scheduledExceptions ? 'scheduled-shortcut-alert' : scheduledCount > 0 ? 'scheduled-shortcut-active' : 'scheduled-shortcut-neutral'}`}
+            aria-label={scheduledLabel} onClick={() => { ref.current?.blur(); setScheduledSeed(undefined); setScheduledOpen(scheduledScopeKey); }}>
+            <span>{t('scheduled.shortcut')}</span>{scheduledCount > 0 && <span className="scheduled-shortcut-count" aria-hidden="true">{scheduledCount}</span>}
+          </button>}
+          {quickReplies.map((item, index) => (
+            <button type="button" className="quick-cmd qc-reply"
+              key={`${shortcutIdentity(item)}:${index}`}
+              disabled={draftLocked || recording || (item.enter === true && sendUnavailable)} onClick={() => {
+                if (draftLockedRef.current || recordingRef.current
+                  || (item.enter === true && sendUnavailable)) return;
+                if (item.enter) { void send(item.text, true); return; }
+                voiceAnchorRef.current = null;
+                setValue(item.text);
+                saveDraft(item.text);
+                requestAnimationFrame(() => ref.current?.focus());
+              }} data-direct={item.enter || undefined}>{item.text}</button>
+          ))}
+          <button type="button" className="quick-cmd quick-cmd-add" aria-label={t('chat.editTitle')}
+            onClick={() => setEditOpen(true)}><GearIcon /></button>
         </div>
       </div>
       <input ref={uploadRef} className="browse-file-input" type="file" multiple accept={UPLOAD_ACCEPT}

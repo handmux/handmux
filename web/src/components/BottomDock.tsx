@@ -1207,17 +1207,13 @@ function BottomDock({
                 autoComplete="off"
                 spellCheck={false}
               />
-              {/* 命令模式快捷栏(键盘上方,和聊天模式那条同构):左=固定的「展开/收起键盘」文字按钮(切系统键盘,
-                  文字随状态变);右=一排可横滑的、你自己的命令(命令模式独立一份),点=输入终端+回车,末尾 ＋ 增删。 */}
               <div className="quick-bar">
-                <div className="quick-fixed">
-                  <IdeaButton />
+                <div className="quick-scroll">
                   <button type="button" className="quick-fix quick-fix-kbd"
                     aria-pressed={keyboardUp} aria-label={keyboardUp ? t('dock.kbdHide') : t('dock.kbdShow')}
                     onPointerDown={keepFocus} onClick={toggleKeyboard}>
                     <KeyboardIcon down={keyboardUp} /><span>{keyboardUp ? t('dock.kbdHide') : t('dock.kbdShow')}</span></button>
-                </div>
-                <div className="quick-scroll">
+                  <IdeaButton />
                   {/* Global commands first (grey), then this window's (green). A with-Enter fav shows a
                       trailing ⏎ so you know a tap will RUN it; HOLD a ⏎ command to type it WITHOUT Enter
                       (drop it in the shell and edit/append before you run it yourself). */}
@@ -1245,10 +1241,8 @@ function BottomDock({
                   <span className="dock-upload-label">{upload.label}</span>
                 </div>
               )}
-              {/* 快捷栏(药丸上方):左侧两个固定文字项(添加附件·历史记录,纯文字、样式独立)+ 右侧一排可横滑
-                  的自定义 vibe 命令(点即发送;ESC 发按键、其余打字+回车)。固定项与命令 chip 样式刻意区分。 */}
               <div className="quick-bar">
-                <div className="quick-fixed">
+                <div className="quick-scroll">
                   <IdeaButton />
                   <button type="button" className="quick-fix" aria-label={t('dock.attach')}
                     disabled={!accessOwner.allowed || (!!upload && !upload.error)}
@@ -1264,8 +1258,6 @@ function BottomDock({
                       uploadRef.current?.click();
                     }}>
                     <UploadIcon /><span>{t('dock.attach')}</span></button>
-                </div>
-                <div className="quick-scroll">
                   {/* Tap a chip to send it; HOLD a message chip to TYPE it into the terminal (the agent's /
                       shell's input line, no Enter) so you can edit before running — matching command mode's
                       hold. It goes to the pane, NOT the chat composer (these are terminal commands, not chat

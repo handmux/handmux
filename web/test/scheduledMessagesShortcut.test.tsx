@@ -146,44 +146,42 @@ it('serializes an explicit refresh after an in-flight snapshot so stale pre-muta
   expect(result.current.snapshot?.tasks).toHaveLength(1);
 });
 
-it('pairs visible labels with both fixed mobile tool icons', async () => {
+it('scrolls text-only Ideas and Schedule with replies', async () => {
   vi.mocked(scheduledRequest).mockResolvedValue(empty);
   const open = vi.fn();
   const { container } = render(<IdeaEntry.Provider value={open}><Composer /></IdeaEntry.Provider>);
   await act(async () => {});
   const ideas = screen.getByRole('button', {name:t('app.ideas')});
   for (const [button, label] of [[ideas,t('app.ideas')], [shortcut(),t('scheduled.shortcut')]] as const) {
-    expect(button.querySelector('svg + span')?.textContent).toBe(label);
-    expect(container.querySelector('.quick-scroll')?.contains(button)).toBe(false);
+    expect(button.querySelector('svg')).toBeNull();
+    expect(button.textContent).toBe(label);
+    expect(container.querySelector('.quick-scroll')?.contains(button)).toBe(true);
   }
   fireEvent.click(ideas);
   expect(open).toHaveBeenCalledTimes(1);
 });
 
-it('keeps the scheduled tool in the fixed functional-key group while only replies and settings scroll', async () => {
+it('scrolls Schedule first when Ideas is unavailable', async () => {
   vi.mocked(scheduledRequest).mockResolvedValue(empty);
   const { container } = render(<Composer />); await act(async () => {});
   const bar = container.querySelector('.cc-quick.quick-bar')!;
-  const fixed = bar.querySelector(':scope > .quick-fixed')!;
   const scroll = bar.querySelector(':scope > .quick-scroll')!;
   expect(bar.classList.contains('quick-scroll')).toBe(false);
-  expect(fixed.firstElementChild).toBe(shortcut());
+  expect(scroll.firstElementChild).toBe(shortcut());
   expect(shortcut().classList.contains('quick-fix')).toBe(true);
   expect(shortcut().classList.contains('quick-cmd')).toBe(false);
-  expect(shortcut().querySelector('svg')).toBeTruthy();
-  expect(scroll.contains(shortcut())).toBe(false);
   expect(scroll.querySelector('.quick-cmd-add')).toBeTruthy();
   expect(bar.querySelector('.qc-reply')?.parentElement).toBe(scroll);
 });
-it('omits the fixed group and its divider when no tmux scope or send capability exists', async () => {
+it('omits Schedule when no tmux scope or send capability exists', async () => {
   vi.mocked(scheduledRequest).mockResolvedValue(empty);
   const view = render(<Composer scope="" />); await act(async () => {});
-  expect(view.container.querySelector('.cc-quick > .quick-fixed')).toBeNull();
+  expect(view.container.querySelector('.cc-quick .scheduled-shortcut')).toBeNull();
   expect(view.container.querySelector('.cc-quick > .quick-scroll')).toBeTruthy();
   view.rerender(<Composer sendable={false} />); await act(async () => {});
-  expect(view.container.querySelector('.cc-quick > .quick-fixed')).toBeNull();
+  expect(view.container.querySelector('.cc-quick .scheduled-shortcut')).toBeNull();
   view.rerender(<Composer paneId="" />); await act(async () => {});
-  expect(view.container.querySelector('.cc-quick > .quick-fixed')).toBeNull();
+  expect(view.container.querySelector('.cc-quick .scheduled-shortcut')).toBeNull();
 });
 
 it('keeps disabled loading opacity equal to the stable neutral button', () => {
