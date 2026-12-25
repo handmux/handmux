@@ -38,7 +38,7 @@ Keep the token private and approve only your own devices. [Connection and author
 <p align="center">
   <a href="https://handmux.com/#see"><img src="assets/workflow-zh.gif" alt="Continue a Codex chat, run tests, inspect the Git diff and try a signup form on your phone" width="320"></a><br>
   <em>Mobile development · Sample project in Chinese</em><br>
-  <a href="https://handmux.com/#overview">Inbox, web preview and usage demo (Chinese) →</a>
+  <a href="https://handmux.com/#overview">Web preview and HTML editing (Chinese) →</a>
 </p>
 
 ## Where do you want to pick up?

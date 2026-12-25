@@ -38,7 +38,7 @@ handmux start
 <p align="center">
   <a href="https://handmux.com/zh#see"><img src="assets/workflow-zh.gif" alt="在手机上继续 Codex 对话，运行测试，检查 Git 改动并预览报名页" width="320"></a><br>
   <em>手机开发 · 示例项目</em><br>
-  <a href="https://handmux.com/zh#overview">看收件箱、网页预览与用量演示 →</a>
+  <a href="https://handmux.com/zh#overview">看网页预览与 HTML 编辑 →</a>
 </p>
 
 ## 从哪里接着做？
