@@ -233,7 +233,7 @@ function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = 
                   {(['tmux', 'rex'] as const).map((value) => (
                     <button key={value} type="button" aria-pressed={backend === value} disabled={busy}
                       onClick={() => { if (value !== backend) setHistory(undefined); setBackend(value); setError(''); }}>
-                      {value === 'rex' ? 'Rex' : 'tmux'}
+                      {value === 'rex' ? 'Rex' : 'Tmux'}
                     </button>
                   ))}
                 </div>

@@ -122,7 +122,7 @@ describe('BindSession bottom sheet', () => {
     await screen.findByText('暂无可添加的终端');
     fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     const backends = within(screen.getByRole('group', { name: '终端后端' }));
-    expect(backends.getByRole('button', { name: 'tmux', pressed: true })).toBeTruthy();
+    expect(backends.getByRole('button', { name: 'Tmux', pressed: true })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('终端名称'), { target: { value: 'shared' } });
     fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
     expect(screen.getByRole('alert').textContent).toBe('该终端名称已存在');
@@ -176,7 +176,7 @@ describe('BindSession bottom sheet', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('新建失败,请重试');
     expect(mocks.createSession.mock.calls).toEqual([['keep-target', undefined, undefined, 'rex']]);
     expect(mocks.onBound).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'tmux' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tmux' }));
     expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
     expect(screen.getByText('创建后，在电脑上打开此终端')).toBeTruthy();
   });

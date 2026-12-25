@@ -7758,7 +7758,7 @@ it('refreshes Rex availability when reopening the existing binding sheet', async
   reachable = true;
   const second = await openNewSessionForm();
   expect(second.getByRole('button', { name: 'Rex' })).toBeTruthy();
-  expect(second.getByRole('button', { name: 'tmux' }).getAttribute('aria-pressed')).toBe('true');
+  expect(second.getByRole('button', { name: 'Tmux' }).getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(second.getByRole('button', { name: '关闭' }));
   reachable = false;
   const third = await openNewSessionForm();

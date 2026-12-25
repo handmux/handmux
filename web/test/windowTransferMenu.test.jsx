@@ -51,6 +51,7 @@ describe('window transfer menu',()=>{
   it('keeps the parent menu on desktop and confirms only the last window',async()=>{
     const move = menu({desktop:true,last:true});
     const trigger = button('app.transferTo');
+    expect(trigger.querySelector('svg')).toBeNull();
     fireEvent.keyDown(trigger,{key:'ArrowRight'});
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     const destination = await screen.findByText('test');

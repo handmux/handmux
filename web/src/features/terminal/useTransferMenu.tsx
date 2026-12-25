@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { getSessionTopology, type TmuxSession } from '../../api.js';
 import { sameOwner, siblingLabels } from '../../components/desktopNavigationOrder.js';
-import { ChevronRightIcon } from '../../components/icons.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
 import { wrapModalTab } from '../../hooks/useModalFocusTrap.js';
 import { t } from '../../i18n';
@@ -81,7 +80,7 @@ export function useTransferMenu(managed: HostWindow | null, windows: Windows, cl
     actions: targets.length ? [{
       key:'transfer',
       ...(desktop && {submenuOpen:open}),
-      label:<span className="window-transfer-open" ref={opener}>{title}<ChevronRightIcon /></span>,
+      label:<span className="window-transfer-open" ref={opener}>{title}</span>,
       onClick:() => { setCounts(null); setChoosing(true); },
     }] : [],
     mobile: open && !desktop ? {title, list, back} : null,
