@@ -36,7 +36,10 @@
 .conversation-page .pane-tools {
   color:var(--ct-ink); background:color-mix(in srgb,var(--ct-bar) 92%,transparent); border-color:var(--ct-chip-line);
 }
-.desktop-cell:not([data-active]) > .pane-tools {opacity:.3;}
+.desktop-cell:not([data-active]) :is(.pane-tools,.pane-draft-trigger,.term-pager) {opacity:.3;}
+@media (prefers-reduced-motion:no-preference) {
+  .desktop-cell :is(.pane-draft-trigger,.term-pager) {transition:opacity .14s;}
+}
 .pane-tools button,.pane-menu button {
   appearance:none; display:inline-flex; align-items:center; justify-content:center; color:inherit; background:transparent;
   border:0; border-radius:6px; height:30px; min-width:30px; padding:0 6px; font:inherit; font-size:12px; cursor:pointer;

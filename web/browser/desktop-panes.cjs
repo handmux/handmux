@@ -42,7 +42,7 @@ async function check(engine, files) {
         id=msg.pane;
         opens.push(id);
         connections.set(id,ws);
-        ws.send(JSON.stringify({type:'seed',ansi:'',width:100,height:24,historyLines:0,alt:false,mouseAware:false,mouseSgr:false}));
+        ws.send(JSON.stringify({type:'seed',ansi:'',width:100,height:24,historyLines:0,alt:id==='%2',mouseAware:false,mouseSgr:false}));
         ws.send(JSON.stringify({type:'ready',cur:{row:0,col:0,vis:true}}));
         ws.send(Buffer.from('seed'+id));
       });
@@ -127,17 +127,21 @@ async function check(engine, files) {
       for (const pane of [a,b]) {
         assert.equal(await pane.getAttribute('data-active'),pane===selected?'true':null);
         await page.waitForFunction(({id,opacity})=>{
-          const bar=document.querySelector('.desktop-cell[data-pane="'+id+'"] > .pane-tools');
-          return bar && getComputedStyle(bar).opacity===opacity;
+          const cell=document.querySelector('.desktop-cell[data-pane="'+id+'"]');
+          const controls=cell.querySelectorAll('.pane-tools,.pane-draft-trigger,.term-pager');
+          return controls.length && [...controls].every(el=>getComputedStyle(el).opacity===opacity);
         },{id:await pane.getAttribute('data-pane'),opacity:pane===selected?'1':'0.3'});
       }
     };
-    await b.hover();
+    await b.locator('.term-pager-handle').waitFor();
+    await b.locator('.pane-draft-trigger').hover();
     await page.waitForTimeout(220);
     await checkActive(a);
+    assert.equal(await draft.evaluate(el=>getComputedStyle(el).opacity),'1');
     assert.ok(await editor.evaluate(el=>el===document.activeElement));
     await b.locator('.terminal.desktop-input').click();
     await checkActive(b);
+    assert.equal(await draft.evaluate(el=>getComputedStyle(el).opacity),'0.4');
     await page.keyboard.press('Shift+Enter');
     const second=b.locator('.pane-draft textarea.input-text');
     await second.fill('kept-by-B');
