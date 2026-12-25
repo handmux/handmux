@@ -24,8 +24,7 @@ describe('inline image skeleton CSS contract', () => {
   });
 
   it('degrades to a static bar under prefers-reduced-motion', () => {
-    expect(styles).toMatch(/@media \(prefers-reduced-motion: no-preference\)/);
-    const animated = /@media \(prefers-reduced-motion: no-preference\)\s*\{([\s\S]*?)\n\}/.exec(styles);
+    const animated = /@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.doc-md img\[data-handmux-src\]:not\(\[src\]\)\s*\{([^}]*)\}/.exec(styles);
     expect(animated?.[1] ?? '').toMatch(/animation:\s*doc-img-loading/);
   });
 });
