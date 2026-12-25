@@ -31,7 +31,7 @@ it('uses the existing drawer and grouped rows; new once is server now plus an ho
   mockApi(); vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2000-01-01T00:00:00Z'));
   const { container } = render(<ScheduledMessagesSheet scope={{ tmuxSession: 'work', paneId: '%1' }} run={run} onClose={() => {}} />);
   await openNew();
-  expect(container.querySelector('.tool-sheet .tool-sheet-head')).toBeTruthy();
+  expect(container.querySelector('.tool-sheet.standard-tool-panel .tool-sheet-head .standard-tool-header .cmd-close svg')).toBeTruthy();
   expect(container.querySelector('.file-sheet')).toBeNull();
   expect(container.querySelector('.tool-sheet-grip')).toBeTruthy();
   expect(container.querySelector('.tool-sheet-body')).toBeTruthy();
@@ -543,6 +543,34 @@ it('cancels temporary cutoff presets outside without dirtying or previewing the 
   expect(screen.getByRole('button', { name: /^scheduled.cutoff / }).textContent).toBe('scheduled.chooseCutoff');
   fireEvent.click(screen.getByRole('button', { name: /^scheduled.cutoff / }));
   expect((screen.getByLabelText('scheduled.cutoff') as HTMLInputElement).value).toBe('');
+});
+
+it('keeps Tab in the active picker or confirmation and returns focus on cancel', async () => {
+  mockApi();
+  render(<ScheduledMessagesSheet scope={{ tmuxSession: 'work', paneId: '%1' }} run={run} onClose={() => {}} />);
+  await openNew();
+  const time = screen.getByRole('button', { name: 'scheduled.sendTime 1' });
+  time.focus();
+  fireEvent.click(time);
+  const picker = within(document.querySelector<HTMLElement>('.scheduled-picker-layer')!);
+  const closePicker = picker.getByRole('button', {name:'common.close'});
+  const cancelPicker = picker.getByRole('button', {name:'common.cancel'});
+  expect(document.activeElement).toBe(closePicker);
+  fireEvent.keyDown(closePicker, {key:'Tab',shiftKey:true});
+  expect(document.activeElement).toBe(cancelPicker);
+  fireEvent.click(cancelPicker);
+  expect(document.activeElement).toBe(time);
+  fireEvent.change(screen.getByLabelText('scheduled.message'), { target: {value:'draft'} });
+  const close = screen.getByRole('button', {name:'common.close'});
+  close.focus();
+  fireEvent.click(close);
+  const confirm = within(screen.getByRole('alertdialog'));
+  const cancel = confirm.getByRole('button', {name:'scheduled.cancel'});
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, {key:'Tab',shiftKey:true});
+  expect(document.activeElement).toBe(confirm.getByRole('button', {name:'scheduled.confirm'}));
+  fireEvent.click(cancel);
+  expect(document.activeElement).toBe(close);
 });
 
 it('releases the editor input focus before opening a confirmed time picker', async () => {

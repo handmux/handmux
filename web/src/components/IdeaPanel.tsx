@@ -6,7 +6,8 @@ import { newIdea, moveItem } from '../ideas.js';
 import { usePushToTalk } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import MicButton from './MicButton.jsx';
-import { PlusIcon, CheckIcon } from './icons.jsx';
+import { StandardToolPanel } from './StandardToolPanel.js';
+import { PlusIcon, CheckIcon, SparkPenIcon } from './icons.jsx';
 import { t } from '../i18n';
 import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { parseIdeas } from '../ideas.js';
@@ -27,17 +28,25 @@ interface IdeaPanelProps {
 
 type DragState = { active: false } | { active: true; pointerId: number; id: string };
 
-// Per-window idea list (a lightweight todo). One compose box at the top doubles as add
-// AND edit (tapping a row's text loads it in, button flips 添加→保存); rows drag-reorder by their
-// ≡ handle (pointer events only, see the project's KeyBar note on touch+mouse double-fire). 发送 fills
-// the bottom input box (never sends); ✕ deletes. The compose box supports the app's push-to-talk mic.
-export default function IdeaPanel({
-  open, session, window: win, label = win, onClose, onSend, onCountChange, micAvailable = false,
-  voiceMode = 'streaming',
-}: IdeaPanelProps) {
-  const [list, setList] = useState<Idea[]>([]);
+// Keep only the draft when hidden. Unmounting the sheet releases the microphone
+// (including pending permission requests), wake lock and in-progress drag.
+export default function IdeaPanel({ open, ...props }: IdeaPanelProps) {
   const [value, setValue] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
+  return open ? <OpenIdeas {...props} value={value} setValue={setValue}
+    editingId={editingId} setEditingId={setEditingId} /> : null;
+}
+
+function OpenIdeas({
+  session, window: win, label = win, onClose, onSend, onCountChange, micAvailable = false,
+  voiceMode = 'streaming', value, setValue, editingId, setEditingId,
+}: Omit<IdeaPanelProps, 'open'> & {
+  value: string;
+  setValue(value: string): void;
+  editingId: string | null;
+  setEditingId(id: string | null): void;
+}) {
+  const [list, setList] = useState<Idea[]>(() => parseIdeas(loadIdeas(session, win)));
   const [deleting, setDeleting] = useState<Idea | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -53,7 +62,7 @@ export default function IdeaPanel({
     try { saveIdeas(session, win, next); }
     catch { toast.error(t('common.localSaveFailed')); return false; }
     toast.dismiss();
-    setList(next); onCountChange?.(next.length);
+    setList(next);
     return true;
   };
 
@@ -63,15 +72,14 @@ export default function IdeaPanel({
     if (element) { element.style.height = 'auto'; element.style.height = `${element.scrollHeight + 2}px`; }
   };
 
-  // (Re)load this window's ideas each time the sheet opens or the window changes; reset the compose box.
+  useLayoutEffect(() => {
+    suppressVoiceRef.current = false;
+    return () => { suppressVoiceRef.current = true; };
+  }, []);
   useEffect(() => {
-    if (!open) return undefined;
-    const loaded = parseIdeas(loadIdeas(session, win));
-    setList(loaded);
-    onCountChange?.(loaded.length);
-    setDeleting(null);
-    if (editingId && !loaded.some(item => item.id === editingId)) setEditingId(null);
-  }, [open, session, win]);
+    onCountChange?.(list.length);
+    if (editingId && !list.some(item => item.id === editingId)) setEditingId(null);
+  }, [list, editingId, onCountChange, setEditingId]);
 
   const commitVoice = (text: string): boolean => {
     if (suppressVoiceRef.current) return false;
@@ -89,11 +97,14 @@ export default function IdeaPanel({
   // Live partial → write at the anchor while recording (unless a send already suppressed write-back).
   useEffect(() => {
     if (voice.state !== 'recording' && voice.state !== 'finalizing') return;
-    if (suppressVoiceRef.current) return;
+    if (suppressVoiceRef.current) {
+      if (voice.state === 'recording') void voice.stop();
+      return;
+    }
     const { head, tail } = anchorRef.current;
     setValue(head + voice.partial + tail);
     caretRef.current = head.length + voice.partial.length;
-  }, [voice.partial, voice.state]);
+  }, [voice.partial, voice.state, voice.stop]);
 
   // Restore the caret after a programmatic value change — but ONLY when the box is truly focused
   // (setSelectionRange on an unfocused input traps it as activeElement without a keyboard; see BottomDock).
@@ -115,7 +126,8 @@ export default function IdeaPanel({
     void voice.start();
   };
   const stopVoiceIfRecording = (): void => {
-    if (recording) { suppressVoiceRef.current = true; void voice.stop(); }
+    if (recording || voice.state === 'requesting') suppressVoiceRef.current = true;
+    if (capturing) void voice.stop();
   };
 
   // Add (or save an edit). Empty text is ignored; voice mid-record is stopped + suppressed first.
@@ -134,11 +146,19 @@ export default function IdeaPanel({
   };
 
   const startEdit = (idea: Idea): void => {
-    setEditingId(idea.id);
-    setValue(idea.text);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (editingId !== idea.id) {
+      stopVoiceIfRecording();
+      setEditingId(idea.id);
+      setValue(idea.text);
+    }
+    // Keep focus inside the tap handler for iOS keyboard activation.
+    inputRef.current?.focus({ preventScroll: true });
   };
-  const cancelEdit = (): void => { setEditingId(null); setValue(''); };
+  const cancelEdit = (): void => {
+    stopVoiceIfRecording();
+    setEditingId(null);
+    setValue('');
+  };
 
   const remove = (id: string): void => {
     if (!persist(list.filter(it => it.id !== id))) return;
@@ -177,31 +197,29 @@ export default function IdeaPanel({
     if (!d.active || event.pointerId !== d.pointerId) return;
     dragRef.current = { active: false };
     setDragId(null);
-    if (!persist(list)) setList(parseIdeas(loadIdeas(session, win)));
+    if (event.type === 'pointercancel' || !persist(list)) setList(parseIdeas(loadIdeas(session, win)));
   };
 
-  if (!open) return null;
   const editing = editingId != null;
   return (
     <>
       {deleting && <DeleteConfirmation kind="idea" subject={[label,deleting.text].filter(Boolean).join(' · ')}
         onClose={() => setDeleting(null)} onConfirm={() => remove(deleting.id)} />}
       <div className="cmd-backdrop" onClick={onClose} />
-      <div className="idea-panel" role="dialog" aria-label={t('idea.title')}>
-        <div className="cmd-head">
-          <span className="cmd-title">{t('idea.title')}{label ? ` · ${label}` : ''}{list.length > 0 && <span className="idea-head-count">{list.length}</span>}</span>
-          <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
-        </div>
-
+      <StandardToolPanel kind="ideas" label={t('idea.title')} title={t('idea.title')} onClose={onClose}
+        leading={<span className="tool-sheet-ic"><SparkPenIcon /></span>}
+        actions={list.length > 0 && <span className="idea-head-count">{list.length}</span>}
+        subtitle={label}>
         {voice.error && <div className="voice-error voice-error-idea" role="alert">{voice.error}</div>}
         <div className={`idea-compose${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}>
           <textarea
             ref={inputRef}
             className="idea-input"
             rows={1}
+            aria-label={editing ? t('idea.editPlaceholder') : t('idea.addPlaceholder')}
             placeholder={editing ? t('idea.editPlaceholder') : t('idea.addPlaceholder')}
             value={value}
-            readOnly={recording}
+            readOnly={recording || voice.state === 'requesting'}
             onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setValue(event.target.value)}
           />
           {editing && <button className="idea-cancel" onClick={cancelEdit}>{t('common.cancel')}</button>}
@@ -231,13 +249,13 @@ export default function IdeaPanel({
                 onPointerUp={onHandleUp}
                 onPointerCancel={onHandleUp}
               >≡</button>
-              <span className="idea-text" onClick={() => startEdit(idea)}>{idea.text}</span>
+              <button type="button" className="idea-text" onClick={() => startEdit(idea)}>{idea.text}</button>
               {onSend && <button className="idea-send" onClick={() => onSend(idea.text)} aria-label={t('idea.fillInput')}>{t('idea.send')}</button>}
               <button className="idea-del" onClick={() => setDeleting(idea)} aria-label={t('common.delete')}>{t('common.delete')}</button>
             </div>
           ))}
         </div>
-      </div>
+      </StandardToolPanel>
     </>
   );
 }

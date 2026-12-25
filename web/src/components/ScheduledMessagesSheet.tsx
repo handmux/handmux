@@ -8,7 +8,8 @@ import { scheduledDisplayLocal, scheduledLocalInput, scheduledOnceDefault, sched
 import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnapshot.js';
 import type { ScheduledMessagesSnapshotController } from '../hooks/useScheduledMessagesSnapshot.js';
 import { useHistoryLayer } from '../hooks/useBackButton.js';
-import { ClockIcon, XIcon, MoreHorizontalIcon, ChevronRightIcon, PlusIcon } from './icons.jsx';
+import { StandardToolPanel, StandardToolLayer } from './StandardToolPanel.js';
+import { ClockIcon, MoreHorizontalIcon, ChevronRightIcon, PlusIcon } from './icons.jsx';
 import ActionSheet from './ActionSheet.js';
 import Dropdown from './Dropdown.js';
 import { getLangCode, t } from '../i18n';
@@ -547,7 +548,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
     if (!editor) return;
     const slot = editor.slots[index];
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active.closest('.scheduled-editor-fields')) active.blur();
+    if (active === messageInput.current) messageInput.current?.blur();
     pushLevel();
     setPicker({ kind, index, date: slot?.date ?? '', time: slot?.time ?? '', minute: slot?.minute ?? 0, local: editor.endsAtLocal });
   };
@@ -567,7 +568,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   };
   const pickerValid = !!picker && (picker.kind === 'cutoff' ? !!picker.local && picker.local >= cutoffMin && picker.local <= cutoffMax : editor?.frequency === 'hourly' ? true : /^\d{2}:\d{2}$/.test(picker.time) && (editor?.frequency !== 'once' || /^\d{4}-\d{2}-\d{2}$/.test(picker.date)));
   const pickerTitle = t(picker?.kind === 'cutoff' ? 'scheduled.cutoff' : editor?.frequency === 'hourly' ? 'scheduled.minute' : 'scheduled.sendTime');
-  const renderPicker = () => picker && <div className="scheduled-overlay-layer scheduled-picker-layer"><ActionSheet open title={pickerTitle}
+  const renderPicker = () => picker && <StandardToolLayer className="scheduled-overlay-layer scheduled-picker-layer"><ActionSheet open title={pickerTitle}
     {...(snapshot ? { subtitle: `${t('scheduled.serverTime')}: ${scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}` } : {})}
     onClose={closePicker} actions={[{ key: 'confirm', label: t('scheduled.confirm'), disabled: !pickerValid, onClick: confirmPicker }]}>
     <div className="scheduled-confirmed-picker">
@@ -591,7 +592,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
         <input className="scheduled-picker-input" type="time" aria-label={t('scheduled.time')} value={picker.time} onChange={event => setPicker({ ...picker, time: event.target.value })} />
       </>}
     </div>
-  </ActionSheet></div>;
+  </ActionSheet></StandardToolLayer>;
 
   const renderDetail = () => detail && <div className="settings-page-content scheduled-page-content scheduled-detail-content">
     <section className="settings-page-group"><h2>{t('scheduled.message')}</h2>
@@ -615,20 +616,15 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
 
   return <>
     <div className="tool-sheet-backdrop" onClick={close} />
-    <section className="tool-sheet scheduled-sheet" role="dialog" aria-modal="true" aria-label={t('scheduled.title')}>
-      <div className="tool-sheet-grip" />
-      <header className="tool-sheet-head scheduled-head">
-        <div className="scheduled-head-main">
-          {page === 'list' && <span className="tool-sheet-ic"><ClockIcon /></span>}
-          {page !== 'list' && <button type="button" className="scheduled-back" aria-label={t('scheduled.back')} onClick={back}><ChevronRightIcon /></button>}
-          <span className="tool-sheet-title">{title}</span>
-          {page === 'list' && <button type="button" className="scheduled-head-action" aria-label={t('scheduled.add')} disabled={saving || !run || !snapshot} onClick={() => edit()}><PlusIcon /></button>}
-          {page === 'editor' && <button type="button" className="scheduled-head-action" disabled={saving || !previewNextAt || !complete || !editor?.text.trim()} onClick={save} aria-busy={saving}>{t(saving ? 'scheduled.saving' : 'scheduled.save')}</button>}
-          {page === 'detail' && detail && <button type="button" className="scheduled-head-action" onClick={() => openMenu(detail)} aria-label={t('scheduled.more')}><MoreHorizontalIcon /></button>}
-          <button type="button" className="cmd-close scheduled-close" aria-label={t('common.close')} onClick={close}><XIcon /></button>
-        </div>
-        {snapshot && <p className="scheduled-subtitle"><span className="scheduled-server-time">{t('scheduled.serverTime')}: {scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}</span></p>}
-      </header>
+    <StandardToolPanel kind="scheduled" label={t('scheduled.title')} title={title} onClose={close}
+      leading={page === 'list' ? <span className="tool-sheet-ic"><ClockIcon /></span>
+        : <button type="button" className="scheduled-back" aria-label={t('scheduled.back')} onClick={back}><ChevronRightIcon /></button>}
+      actions={<>
+        {page === 'list' && <button type="button" className="scheduled-head-action" aria-label={t('scheduled.add')} disabled={saving || !run || !snapshot} onClick={() => edit()}><PlusIcon /></button>}
+        {page === 'editor' && <button type="button" className="scheduled-head-action" disabled={saving || !previewNextAt || !complete || !editor?.text.trim()} onClick={save} aria-busy={saving}>{t(saving ? 'scheduled.saving' : 'scheduled.save')}</button>}
+        {page === 'detail' && detail && <button type="button" className="scheduled-head-action" onClick={() => openMenu(detail)} aria-label={t('scheduled.more')}><MoreHorizontalIcon /></button>}
+      </>}
+      subtitle={snapshot && <span className="scheduled-server-time">{t('scheduled.serverTime')}: {scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}</span>}>
       {error && <div className="scheduled-error" role="alert">{error}</div>}
       {(refreshError || source.error) && <div className="scheduled-refresh-error" role="alert"><span>{refreshError || source.error}</span><button type="button" disabled={refreshing} onClick={() => { void refreshSnapshot(); }}>{t('common.retry')}</button></div>}
       {page === 'list' && renderTabs()}
@@ -641,15 +637,15 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
       {page !== 'list' && snapshot && (page === 'detail' ? detail?.item.timeZone : zone) !== snapshot.timeZone &&
         <p className="settings-page-footer scheduled-zone-hint">{t('scheduled.taskTimeZone', { zone: page === 'detail' ? detail?.item.timeZone : zone })}</p>}
       </div>
-    </section>
+    </StandardToolPanel>
     {renderPicker()}
-    {menu && <div className="scheduled-overlay-layer"><ActionSheet key={`${menu.kind}:${menu.item.id}`} open title={t('scheduled.actions')} actions={menuActions} onClose={closeMenu} /></div>}
-    {confirm && <div className="settings-confirm-backdrop scheduled-confirm-layer" onClick={dismissConfirm}>
+    {menu && <StandardToolLayer className="scheduled-overlay-layer"><ActionSheet key={`${menu.kind}:${menu.item.id}`} open title={t('scheduled.actions')} actions={menuActions} onClose={closeMenu} /></StandardToolLayer>}
+    {confirm && <StandardToolLayer className="settings-confirm-backdrop scheduled-confirm-layer" onClick={dismissConfirm}>
       <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={confirm.message}
         onClick={(event) => event.stopPropagation()}><p>{confirm.message}</p><div className="settings-confirm-actions">
           <button type="button" onClick={dismissConfirm}>{t('scheduled.cancel')}</button>
           <button type="button" className="danger" onClick={() => { const action = confirm.action; dismissConfirm(); action(); }}>{confirm.label ?? t('scheduled.confirm')}</button>
         </div></div>
-    </div>}
+    </StandardToolLayer>}
   </>;
 }

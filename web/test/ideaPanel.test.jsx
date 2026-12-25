@@ -56,10 +56,74 @@ describe('IdeaPanel', () => {
     expect($('.idea-panel')).toBeNull();
   });
 
-  it('shows the window name in the title and an empty state', () => {
-    render();
-    expect($('.cmd-title').textContent).toContain('w');
+  it('shows the standard header with the owner separate from the title', () => {
+    const onClose = vi.fn();
+    render({ onClose });
+    expect($('.idea-panel.standard-tool-panel[aria-modal="true"] .tool-sheet-grip')).toBeTruthy();
+    expect($('.standard-tool-header .tool-sheet-title').textContent).toBe('想法');
+    expect($('.standard-tool-header .tool-sheet-ic svg')).toBeTruthy();
+    expect($('.standard-tool-subtitle').textContent).toBe('w');
+    expect($('.standard-tool-header .cmd-close svg')).toBeTruthy();
+    click($('.cmd-close'));
+    expect(onClose).toHaveBeenCalledOnce();
     expect($('.cmd-empty')).not.toBeNull();
+  });
+
+  it('retains a multiline edit and ignores late voice input across close and reopen', () => {
+    render();
+    typeInto($('.idea-input'), 'saved');
+    click($('.idea-act'));
+    expect($('.standard-tool-header .idea-head-count').textContent).toBe('1');
+    click($('button.idea-text'));
+    const draft = 'line one\nline two';
+    typeInto($('.idea-input'), draft);
+    click($('button.idea-text'));
+    expect(document.activeElement).toBe($('.idea-input'));
+    expect($('.idea-input').value).toBe(draft);
+    const stale = voice.onText;
+    render({ open: false });
+    render();
+    act(() => { stale('late'); });
+    expect($('.idea-input').value).toBe(draft);
+    expect($('.idea-input').style.height).not.toBe('');
+    expect($('.idea-act').getAttribute('aria-label')).toBe('保存');
+    expect(getIdeas('s', 'w')[0].text).toBe('saved');
+  });
+
+  it('reverts a cancelled drag without saving the temporary order', () => {
+    render();
+    for (const value of ['a','b']) {
+      typeInto($('.idea-input'), value);
+      click($('.idea-act'));
+    }
+    const handle = $('.idea-handle');
+    const pointer = type => act(() => handle.dispatchEvent(new MouseEvent(type, { bubbles:true,clientY:200 })));
+    const rows = () => $$('.idea-text').map(node => node.textContent);
+    pointer('pointerdown');
+    pointer('pointermove');
+    expect(rows()).toEqual(['b', 'a']);
+    pointer('pointercancel');
+    expect(rows()).toEqual(['a', 'b']);
+    expect(getIdeas('s', 'w').map(item=>item.text)).toEqual(['a', 'b']);
+  });
+
+  it('contains keyboard focus and restores the opening button without focusing a text field', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    try {
+      opener.focus();
+      render({ micAvailable: false });
+      const close = $('.cmd-close');
+      expect(document.activeElement).toBe(close);
+      const tab = shiftKey => act(() => document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key:'Tab', shiftKey, bubbles:true, cancelable:true })));
+      tab(true);
+      expect(document.activeElement).toBe($('.idea-input'));
+      tab(false);
+      expect(document.activeElement).toBe(close);
+      render({ open:false });
+      expect(document.activeElement).toBe(opener);
+    } finally { opener.remove(); }
   });
 
   it('shows an actionable voice error', () => {

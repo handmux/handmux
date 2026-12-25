@@ -159,7 +159,11 @@ it('scrolls the clock and spark pen with replies', async () => {
     expect(button.textContent).toBe('');
     expect(container.querySelector('.quick-scroll')?.contains(button)).toBe(true);
   }
+  const input = container.querySelector('textarea')!;
+  input.focus();
+  open.mockImplementation(() => document.activeElement);
   fireEvent.click(ideas);
+  expect(open.mock.results[0]?.value).not.toBe(input);
   expect(open).toHaveBeenCalledTimes(1);
 });
 

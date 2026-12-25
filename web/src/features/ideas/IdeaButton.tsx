@@ -6,5 +6,9 @@ export const IdeaEntry = createContext<(() => void) | null>(null);
 export function IdeaButton() {
   const open = useContext(IdeaEntry);
   return open ? <button type="button" className="quick-fix idea-entry"
-    aria-label={t('app.ideas')} title={t('app.ideas')} onClick={open}><SparkPenIcon /></button> : null;
+    aria-label={t('app.ideas')} title={t('app.ideas')} onClick={() => {
+      const field = document.activeElement;
+      if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) field.blur();
+      open();
+    }}><SparkPenIcon /></button> : null;
 }
