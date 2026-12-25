@@ -1,5 +1,5 @@
 import { t } from '../../i18n';
-import { getIdeas, setIdeas, renameWindowIdeas } from '../../storage.js';
+import { getIdeas, setIdeas, renameWindowIdeas, transferWindowIdeas } from '../../storage.js';
 import { isRexWindowAddress } from '../../terminalSessions.js';
 import type { HostWindow } from '../../workspace/types.js';
 
@@ -49,4 +49,23 @@ export function renameTmuxIdeas(session: string, before: NamedWindow, name: stri
   const destination = collision ? tmuxKey({...before,name}) : name;
   if (getIdeas(session,destination).length) throw new Error('Idea destination already occupied');
   renameWindowIdeas(session,source,destination);
+}
+
+export function transferIdeas(source: string, before: NamedWindow, original: readonly NamedWindow[],
+  target: string, moved: NamedWindow, destination: readonly NamedWindow[]) {
+  if (isRexWindowAddress(before.id)) {
+    migrateRexWindowIdeas(source, original, legacyRexWindowIdeaName(before));
+    transferWindowIdeas(source, windowIdeaKey(before), target, windowIdeaKey(moved));
+    return;
+  }
+  const from = tmuxIdeaKey(source, before, original);
+  const siblings = destination.filter(item => item.id !== moved.id && item.name === moved.name);
+  // An older arriving window would claim the legacy name bucket, even when it has no notes.
+  // Pin that bucket to its previous owner before recalculating the destination key.
+  const owner = siblings.find(item => tmuxIdeaKey(target, item, siblings) === moved.name);
+  if (owner && getIdeas(target, moved.name).length) {
+    renameWindowIdeas(target, moved.name, tmuxKey(owner));
+  }
+  const to = siblings.length || getIdeas(target, moved.name).length ? tmuxKey(moved) : moved.name;
+  transferWindowIdeas(source, from, target, to);
 }

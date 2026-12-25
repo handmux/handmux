@@ -2,10 +2,13 @@ import { useToast } from '../../overlays/Toast.js';
 import type { useBoundSessions } from '../session/useBoundSessions.js';
 import { workspaceNavigationMessage } from '../../workspace/navigationMessage.js';
 import { reorderWindows, sameOwner } from '../../components/desktopNavigationOrder.js';
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { getSessionTopology, getWindows, getSessions, getPanes, swapWindows, deleteWindow, ApiError } from '../../api.js';
-import { remember, getLastPane } from '../../storage.js';
+import { remember, getLastPane, getBoundSessions } from '../../storage.js';
 import { hostWindow, managedWindow, withNavigationWindows, pickId } from '../../workspace/navigation.js';
+import { executeTransfer, movedPaneAddress, TransferRefreshFailed, TransferUncertain } from './executeWindowTransfer.js';
+import type { useSessionLoader } from '../session/useSessionLoader.js';
+import type { usePaneRequests } from '../../workspace/usePaneRequests.js';
 import { moveTarget } from '../../windowOrder.js';
 import { isRexWindowAddress } from '../../terminalSessions.js';
 import { t } from '../../i18n';
@@ -14,8 +17,10 @@ import type { ManagementContext, ManagementNavigation } from './useManagementSta
 
 export function useWindowManagement({
   management: { manageWindow, setManageWindow }, current, currentRef, sessionSelectionRef, windowSwitchRef,
-  perspectiveRef, setCurrent, setDrawerWindowOrderVersion, handledAuth, forgetDeletedSession,
-}: ManagementContext & ManagementNavigation & Pick<ReturnType<typeof useBoundSessions>, 'forgetDeletedSession'>) {
+  perspectiveRef, setCurrent, setDrawerWindowOrderVersion, handledAuth, forgetDeletedSession, openSession, pendingWindowPaneRef,
+}: ManagementContext & ManagementNavigation & Pick<ReturnType<typeof useSessionLoader>, 'openSession'>
+  & Pick<ReturnType<typeof usePaneRequests>, 'pendingWindowPaneRef'>
+  & Pick<ReturnType<typeof useBoundSessions>, 'forgetDeletedSession'>) {
   // Delete the long-pressed window. Deleting the session's ONLY window takes the whole session down
   // with it (the menu warns about this first) — so we drop the now-dead device pin and fall back to
   // the empty state, mirroring unbind. Otherwise: if we deleted the OPEN window, jump to tmux's
@@ -50,7 +55,7 @@ export function useWindowManagement({
           setCurrent(existing => existing?.session.id === sessionId ? withNavigationWindows(existing, windows) : existing);
           setManageWindow(existing => ownsMenu(existing)
             ? fresh ? { ...managedWindow(fresh, expected, windows, w.managementOwner),
-              manageError: t('app.windowScopeChanged') } : null
+              ...(w.transferSessions && { transferSessions: w.transferSessions }), manageError: t('app.windowScopeChanged') } : null
             : existing);
           return;
         } catch (refreshError) {
@@ -143,26 +148,29 @@ export function useWindowManagement({
     const sessionId = session?.id;
     if (!sessionId || !session) { setManageWindow(win); return; }
     try {
-      const windows = await getWindows(sessionId, { fresh: true });
+      const [windows, transferSessions] = await Promise.all([
+        getWindows(sessionId, { fresh: true }),
+        getBoundSessions().length > 1 ? getSessions().catch(() => []) : [],
+      ]);
       const freshWindow = windows.find((w) => w.id === win.id);
       if (!freshWindow) return;
       setCurrent((c) => {
         if (!c || c.session.id !== sessionId) return c;
         return withNavigationWindows(c, windows);
       });
-      setManageWindow(managedWindow(hostWindow(freshWindow), session, windows.map(hostWindow)));
+      setManageWindow({ ...managedWindow(hostWindow(freshWindow), session, windows.map(hostWindow)), transferSessions });
     } catch (e) {
       if (!handledAuth(e)) setManageWindow(managedWindow(win, session, current.windows));
     }
   }, [current?.session?.id, handledAuth]);
 
-  function openDrawerWindow(sessionName: string, window: WorkspaceWindow, targetSession?: HostSession, sessionWindows?: WorkspaceWindow[]) {
+  function openDrawerWindow(sessionName: string, window: WorkspaceWindow, targetSession?: HostSession, sessionWindows?: WorkspaceWindow[], transferSessions?: HostSession[]) {
     if (targetSession && sessionWindows?.length) {
       const windows = sessionWindows.map(hostWindow);
       const targetWindow = windows.find((item) => item.id === window.id) || hostWindow(window);
       // Opening a Window menu is an inspection/action request. It must not navigate away from
       // the current Session; actions that need the target view switch explicitly when chosen.
-      setManageWindow(managedWindow(targetWindow, targetSession, windows));
+      setManageWindow({ ...managedWindow(targetWindow, targetSession, windows), ...(transferSessions && { transferSessions }) });
       return;
     }
     if (current?.session?.name === sessionName) {
@@ -177,12 +185,72 @@ export function useWindowManagement({
       return getWindows(session.id, { fresh: true }).then((windows) => {
         const targetWindow = windows.find((item) => item.id === window.id);
         if (!targetWindow) return toast.error(t('app.workspaceTargetUnavailable'));
-        setManageWindow(managedWindow(hostWindow(targetWindow), session, windows.map(hostWindow)));
+        setManageWindow({ ...managedWindow(hostWindow(targetWindow), session, windows.map(hostWindow)), transferSessions: sessions });
       });
     }).catch((error) => { if (!handledAuth(error)) toast.error(workspaceNavigationMessage(error, t('app.workspaceOpenFailed'))); });
   }
 
   const reordering = useRef(false);
+  const [transferredTo, setTransferredTo] = useState<{ name: string } | null>(null);
+  const transferDrawerWindow = useCallback(async (source: HostSession, target: HostSession,
+    win: Pick<HostWindow, 'id'|'name'|'panes'>, before: string | undefined, last: boolean) => {
+    if (reordering.current) return false;
+    reordering.current = true;
+    const navigation = sessionSelectionRef.current, switching = windowSwitchRef.current;
+    const initial = currentRef.current;
+    const follow = initial?.session.id === source.id && initial.window.id === win.id
+      && perspectiveRef.current === 'session';
+    try {
+      const result = await executeTransfer(source, target, win, before, last);
+      const { destination, remaining, window } = result;
+      setTransferredTo({ name: target.name });
+      // Follow the live pane only for the original selection. Explicit navigation always wins.
+      const visible = currentRef.current;
+      const sameWindow = visible?.session.id === source.id && visible.window.id === win.id;
+      const cancelled = () => sessionSelectionRef.current !== navigation || perspectiveRef.current !== 'session'
+        || !getBoundSessions().includes(target.name);
+      let followFailed = false;
+      if (follow && !cancelled() && !pendingWindowPaneRef.current
+        && (windowSwitchRef.current === switching || sameWindow)) {
+        const pane = sameWindow ? visible.paneId : initial.paneId;
+        const selected = await openSession(destination.session, { window: window.id,
+          pane: movedPaneAddress(pane, window.id) }, {
+          isCancelled: cancelled, freshTopology: { sessionId: target.id, navigationEpoch: navigation, rows: [destination] },
+        }).catch(() => false);
+        if (!selected && !cancelled()) {
+          setCurrent(active => active?.session.id === source.id && active.window.id === win.id ? null : active);
+          followFailed = true;
+        }
+      } else {
+        setCurrent(active => {
+          if (!active) return active;
+          const row = [remaining, destination].find(item => item && sameOwner(active.session, item.session));
+          return row && row.windows.some(item => item.id === active.window.id)
+            ? withNavigationWindows(active, row.windows) : active;
+        });
+      }
+      if (result.sourceGone) forgetDeletedSession(source.name, toast, t('app.transferDone'));
+      if (followFailed) toast.warning(t('app.transferRefreshFailed'));
+      else if (result.localFailed) toast.warning(t('app.transferLocalFailed'));
+      return true;
+    } catch (error) {
+      if (!handledAuth(error)) {
+        if (error instanceof TransferRefreshFailed) {
+          setCurrent(active => active?.session.id === source.id && active.window.id === win.id ? null : active);
+          toast.warning(t('app.transferRefreshFailed'));
+        }
+        else if (error instanceof TransferUncertain) toast.warning(t('app.transferUncertain'));
+        else if (error instanceof ApiError && error.code === 'TMUX_WINDOW_LINKED') toast.warning(t('app.windowLinked'));
+        else toast.warning(t('app.transferFailed'));
+      }
+      return false;
+    } finally {
+      reordering.current = false;
+      setDrawerWindowOrderVersion(version => version + 1);
+    }
+  }, [sessionSelectionRef, windowSwitchRef, perspectiveRef, currentRef, pendingWindowPaneRef, openSession, setCurrent,
+    forgetDeletedSession, toast, handledAuth, setDrawerWindowOrderVersion]);
+
   const reorderDrawerWindow = useCallback(async (session: HostSession, order: string[], id: string, destination: number) => {
     if (reordering.current) return;
     reordering.current = true;
@@ -220,8 +288,9 @@ export function useWindowManagement({
     if (updated === undefined) return;
     const fresh = updated?.find(item => item.id === w.id);
     setManageWindow(existing => existing?.managementOwner !== w.managementOwner ? existing
-      : updated && fresh ? managedWindow(fresh, session, updated, w.managementOwner) : null);
+      : updated && fresh ? { ...managedWindow(fresh, session, updated, w.managementOwner),
+          ...(w.transferSessions && { transferSessions: w.transferSessions }) } : null);
   }, [manageWindow, reorderDrawerWindow, setManageWindow]);
 
-  return { reorderDrawerWindow, openDrawerWindow, openWindowManagement, deleteManagedWindow, moveManagedWindow };
+  return { transferDrawerWindow, transferredTo, reorderDrawerWindow, openDrawerWindow, openWindowManagement, deleteManagedWindow, moveManagedWindow };
 }

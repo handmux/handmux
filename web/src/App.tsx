@@ -153,7 +153,7 @@ function AppContent() {
   const account = useLogout({ access, workspace, surface, projects, forms, workspaceRecoveryDialog, settings, layout,
     paneRequests });
   const terminalManagement = useTerminalManagement({ management, workspace, boundSessions, authentication, topologyUpdates, windowSelection,
-    sessionSelection, layout, conversationTarget, handles });
+    sessionSelection, sessionLoader, paneRequests, layout, conversationTarget, handles });
   useOverlayNavigation({ layout, inboxState, settings, windowDialogs, forms, windowIdeas, takeover, toolsHost,
     workspaceRecoveryDialog, viewport, management });
   const pushInbox = usePushInbox({ authentication, access });

@@ -1,7 +1,7 @@
 import { hostWindow, pickId } from '../../workspace/navigation.js';
 import { useCallback } from 'react';
 import { getLastWindow, getLastPane, remember } from '../../storage.js';
-import { getSessionTopology, getPanes } from '../../api.js';
+import { getSessionTopology, getPanes, getWindows } from '../../api.js';
 import type { CurrentWorkspace, HostSession } from '../../workspace/types.js';
 import { writeSessionHash } from '../../hashRoute.js';
 import type { useNavigationState } from '../../workspace/useNavigationState.js';
@@ -16,6 +16,7 @@ interface OpenSessionOptions {
   selection?: 'first';
   isCancelled?: () => boolean;
   privateTarget?: boolean;
+  onEmptyRexSession?: () => void;
   freshTopology?: { sessionId: string; navigationEpoch: number; rows: Awaited<ReturnType<typeof getSessionTopology>> };
 }
 
@@ -36,7 +37,7 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
   const prepareSession = useCallback(async (
     session: HostSession,
     target: WorkspaceTarget | null = null,
-    { isCancelled = () => false, privateTarget = false, freshTopology, selection }: OpenSessionOptions = {},
+    { isCancelled = () => false, privateTarget = false, freshTopology, selection, onEmptyRexSession }: OpenSessionOptions = {},
   ): Promise<{workspace:CurrentWorkspace;switchEpoch:number} | null> => {
     if (isCancelled() || (!privateTarget && session.projectOwned)) return null;
     const switchEpoch = ++windowSwitchRef.current;
@@ -57,6 +58,13 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
     if (!privateTarget && row) session = row.session;
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
+    if (row?.session.backend === 'rex' && !windows.length && onEmptyRexSession) {
+      // The aggregate roster tolerates Rex lookup failures as an empty outline.
+      // Only the dedicated endpoint distinguishes that case from a real empty session.
+      const verified = await getWindows(row.session.id, { fresh: true });
+      if (!isCancelled() && switchEpoch === windowSwitchRef.current && !verified.length) onEmptyRexSession();
+      return null;
+    }
     if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return null;
     const selectableWindows = session.backend === 'rex' ? windows.filter(window => window.panes > 0) : windows;
     const rememberedWindowId = selection === 'first' ? null : getLastWindow(session.id);

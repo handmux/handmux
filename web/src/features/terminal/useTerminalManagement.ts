@@ -11,25 +11,29 @@ import type { useSessionSelection } from '../session/useSessionSelection.js';
 import type { useWorkspaceLayout } from '../../layout/useWorkspaceLayout.js';
 import type { useConversationTarget } from '../conversation/useConversationTarget.js';
 import type { useWorkspaceRefs } from '../../app/useWorkspaceRefs.js';
+import type { useSessionLoader } from '../session/useSessionLoader.js';
+import type { usePaneRequests } from '../../workspace/usePaneRequests.js';
 
 interface Inputs {
+  sessionLoader: Pick<ReturnType<typeof useSessionLoader>, 'openSession'>;
+  paneRequests: Pick<ReturnType<typeof usePaneRequests>, 'pendingWindowPaneRef'>;
   management: ReturnType<typeof useManagementState>;
   workspace: Pick<ReturnType<typeof useNavigationState>,
     'current' | 'currentRef' | 'sessionSelectionRef' | 'setCurrent' | 'windowSwitchRef'
     | 'perspectiveRef' | 'setControlsRevision'
   >;
-  boundSessions: Pick<ReturnType<typeof useBoundSessions>, 'setDrawerWindowOrderVersion' | 'forgetDeletedSession'>;
+  boundSessions: Pick<ReturnType<typeof useBoundSessions>, 'setDrawerWindowOrderVersion' | 'forgetDeletedSession' | 'bound'>;
   authentication: Pick<ReturnType<typeof useAuthentication>, 'handledAuth'>;
   topologyUpdates: Pick<ReturnType<typeof useTopologyUpdates>, 'refreshPanes' | 'refreshWindows'>;
   windowSelection: Pick<ReturnType<typeof useWindowSelection>, 'selectWindow' | 'selectPane'>;
   sessionSelection: Pick<ReturnType<typeof useSessionSelection>, 'selectSession'>;
-  layout: Pick<ReturnType<typeof useWorkspaceLayout>, 'setOpen'>;
+  layout: Pick<ReturnType<typeof useWorkspaceLayout>, 'setOpen' | 'device'>;
   conversationTarget: Pick<ReturnType<typeof useConversationTarget>, 'forgetPaneAgent'>;
   handles: Pick<ReturnType<typeof useWorkspaceRefs>, 'termRef'>;
 }
 
 export function useTerminalManagement({ management, workspace, boundSessions, authentication, topologyUpdates, windowSelection,
-  sessionSelection, layout, conversationTarget, handles }: Inputs) {
+  sessionSelection, sessionLoader, paneRequests, layout, conversationTarget, handles }: Inputs) {
   const { current, currentRef, sessionSelectionRef, setCurrent, windowSwitchRef, perspectiveRef,
     setControlsRevision } = workspace;
   const { setDrawerWindowOrderVersion, forgetDeletedSession } = boundSessions;
@@ -44,13 +48,15 @@ export function useTerminalManagement({ management, workspace, boundSessions, au
   const managementContext = { management, current, currentRef, sessionSelectionRef,
     setCurrent, setDrawerWindowOrderVersion, handledAuth };
   const navigation = { windowSwitchRef, perspectiveRef };
-  const windowManagement = useWindowManagement({ ...managementContext, ...navigation, forgetDeletedSession });
+  const windowManagement = useWindowManagement({ ...managementContext, ...navigation, forgetDeletedSession,
+    openSession: sessionLoader.openSession, pendingWindowPaneRef: paneRequests.pendingWindowPaneRef });
   const paneManagement = usePaneManagement({ ...managementContext, ...navigation,
     refreshPanes, selectWindow, selectPane, selectSession, setDrawerOpen, forgetPaneAgent, setControlsRevision });
   const gridResize = useGridResize({ ...managementContext, refreshWindows, refreshPanes, termRef });
   const { windowSizeControls } = gridResize;
 
   return {
-    windowManagement, paneManagement, windowSizeControls, gridResize,
+    windowManagement: { ...windowManagement, bound: boundSessions.bound, desktop: layout.device === 'desktop' },
+    paneManagement, windowSizeControls, gridResize,
   };
 }

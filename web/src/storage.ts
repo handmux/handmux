@@ -436,6 +436,7 @@ interface NestedMapStore<T> {
   set(session: string, windowName: string, list: readonly T[] | null | undefined): T[];
   renameWindow(session: string, oldWindow: string, newWindow: string): void;
   renameSession(oldSession: string, newSession: string): void;
+  transfer(source: string, from: string, target: string, to: string): void;
 }
 
 function nestedMapStore<T>(key: string, parseList: (value: unknown) => T[]): NestedMapStore<T> {
@@ -465,6 +466,17 @@ function nestedMapStore<T>(key: string, parseList: (value: unknown) => T[]): Nes
       all[session] = w;
       localStorage.setItem(key, JSON.stringify(all));
     },
+    transfer(source, from, target, to) {
+      const all = readMap(key);
+      const old = wins(all[source]);
+      if (!Object.hasOwn(old, from)) return;
+      const next = wins(all[target]);
+      if (Object.hasOwn(next, to)) throw new Error('Window data already present');
+      const value = old[from];
+      delete old[from];
+      if (!Object.keys(old).length) delete all[source];
+      localStorage.setItem(key, JSON.stringify({ ...all, [target]: { ...next, [to]: value } }));
+    },
     renameSession(oldSession: string, newSession: string): void {
       const all = readMap(key);
       if (all[oldSession] == null) return;
@@ -476,6 +488,9 @@ function nestedMapStore<T>(key: string, parseList: (value: unknown) => T[]): Nes
 }
 const recentStore = nestedMapStore(RECENT_KEY, stringList);
 const ideasStore = nestedMapStore(IDEAS_KEY, parseIdeas);
+export const transferWindowIdeas = ideasStore.transfer;
+export const transferWindowHistory = recentStore.transfer;
+export const terminalDraftKey = (scope: string, pane: string) => 'tw_terminal_draft:' + JSON.stringify([scope, pane]);
 
 // Inbox read-state: the ts of the last event the user viewed per pane. A pane's idle/permission
 // counts as unread only while its event ts exceeds this. Viewing a pane bumps it (see App).

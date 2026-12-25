@@ -1,3 +1,5 @@
+import { isRexWindowAddress } from '../../terminalSessions.js';
+import type { TmuxSession } from '../../api.js';
 import { useToast } from '../../overlays/Toast.js';
 import { t } from '../../i18n';
 import IdeaPanel from '../../components/IdeaPanel.jsx';
@@ -21,11 +23,18 @@ export function WindowIdeas({ windowIdeas, workspace, settings, surface, handles
   const { micAvailable, serverConfig } = settings;
   const { currentPaneIsPlaceholder } = surface;
   const toast = useToast();
+  // The in-memory editor belongs to the native window. A confirmed transfer
+  // changes its storage address without discarding an unfinished note.
+  const session: TmuxSession | undefined = current?.session;
+  const id = current?.window.id;
+  const editor = windowIdeas.ideaSession === '\0project' || !id ? [windowIdeas.ideaSession, ideaWin]
+    : isRexWindowAddress(id) ? ['rex', id.split(':')[2], id.split(':').at(-1)]
+    : ['tmux', session?.epoch ?? session?.id, id];
 
   return (<>
       <IdeaPanel
         open={ideaOpen}
-        key={JSON.stringify([windowIdeas.ideaSession,ideaWin])}
+        key={JSON.stringify(editor)}
         session={windowIdeas.ideaSession}
         label={windowIdeas.label}
         window={ideaWin}

@@ -86,6 +86,8 @@ export function WorkspaceDrawer({ layout, workspace, surface, projects, marks, b
         desktopNavigation={layout.device === 'desktop'}
         onReorderSession={boundSessions.reorderSessions}
         onReorderWindow={windowManagement.reorderDrawerWindow}
+        onTransferWindow={windowManagement.transferDrawerWindow}
+        transferredTo={windowManagement.transferredTo}
         onDesktopPointerEnter={layout.enter}
         onDesktopPointerLeave={layout.leave}
         open={drawerVisible}

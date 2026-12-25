@@ -1,4 +1,5 @@
 import {useContext, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject, type PointerEvent} from 'react';
+import { terminalDraftKey } from '../../storage.js';
 import {PaneToolHosts} from './PaneToolHosts.js';
 import {createPortal, flushSync} from 'react-dom';
 import BottomDock, {type BottomDockHandle, type BottomDockProps} from '../../components/BottomDock.js';
@@ -81,7 +82,7 @@ export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
     fill:insert,insert,insertOwner,keepKeyboardForGesture:() => false,hideKeyboard:() => inner.current?.hideKeyboard?.(),
     composerFocused:() => !!inner.current?.composerFocused?.(), focusComposer:focus,
   }));
-  const draftKey = 'tw_terminal_draft:' + JSON.stringify([scope,dock.pane]);
+  const draftKey = terminalDraftKey(scope, dock.pane);
   return <>
     {host && writable && createPortal(
       <button type="button" className="pane-draft-trigger" title={t(open ? 'dock.input.exitDraft' : 'dock.input.enterDraft')}

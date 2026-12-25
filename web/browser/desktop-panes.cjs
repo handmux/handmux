@@ -7,15 +7,14 @@ const panes = ['%1','%2'].map((id,i) => ({
   id, left:i*101, top:0, width:100, height:24, active:i===0,
   command:i?'zsh':'fixture',agent:i?null:'fixture',
 }));
-const session = { id:'$7', name:'isolated' };
+const session = { id:'$7', name:'isolated', epoch:'123:456' };
+const target = { id:'$8', name:'destination', epoch:session.epoch };
+const other = { id:'@2',name:'another',panes:1,active:true,paneList:[{id:'%3',active:true}] };
 const windows = [{ id:'@1',name:'split',panes:2,width:201,height:24,paneList:panes,active:true }];
 const run = { paneId:'%1',agentId:'fixture',sessionId:'session',runId:'run' };
 const view = { viewId:'view', historyVersion:'1' };
 const responses = {
-  '/api/sessions':[session],
-  '/api/windows':windows,
   '/api/panes':panes,
-  '/api/sessions/topology':[{ session, windows }],
   '/api/agents/capabilities':{ adapters:[{ id:'fixture',label:'Fixture',capabilities:{
     inbox:false,conversation:true,interaction:false,subscriptionUsage:false,
   }}], runs:[run],health:[] },
@@ -25,9 +24,13 @@ const responses = {
   '/api/history':{ ansi:'',width:100,height:24,cur:{row:0,col:0,vis:true} },
   '/api/states':{},'/api/config':{},'/api/send':{ok:true},'/api/input':{ok:true},
 };
-async function check(engine, files) {
+async function check(engine, files, device = 'desktop') {
+  const touch = device !== 'desktop';
+  let transferred = false;
+  const transfers = [];
   const browser = await engine.launch();
-  const page = await browser.newPage({viewport:{width:1820,height:740}});
+  const page = await browser.newPage({hasTouch:touch,viewport:touch ?
+    {width:device==='mobile'?390:900,height:844} : {width:1820,height:740}});
   const errors=[],writes=[],opens=[],connections=new Map();
   try {
     page.setDefaultTimeout(8000);
@@ -53,6 +56,16 @@ async function check(engine, files) {
       if(origin!=='https://fixture.test') return route.abort();
       if(path==='/')return route.fulfill({contentType:'text/html',body:
         '<link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>'});
+      if(path==='/api/windows/transfer'){
+        transfers.push(request.postDataJSON());
+        transferred=true;
+        return route.fulfill({json:{id:windows[0].id}});
+      }
+      const destination={session:target,windows:transferred?[other,...windows]:[other]};
+      const roster=transferred?[destination]:[{session,windows},destination];
+      if(path==='/api/sessions')return route.fulfill({json:roster.map(row=>row.session)});
+      if(path==='/api/sessions/topology')return route.fulfill({json:roster});
+      if(path==='/api/windows')return route.fulfill({json:roster.find(row=>row.session.id===new URL(request.url()).searchParams.get('session'))?.windows??[]});
       if(path.startsWith('/api/')){
         if(['/api/send','/api/input','/api/keys','/api/resize','/api/agents/conversation/send'].includes(path))
           writes.push({path,...request.postDataJSON()});
@@ -61,17 +74,37 @@ async function check(engine, files) {
       const file=files.find(f=>f.path.endsWith(path));
       return file?route.fulfill({contentType:path.endsWith('.css')?'text/css':'text/javascript',body:Buffer.from(file.contents)}):route.abort();
     });
-    await page.addInitScript(()=>{
-      localStorage.setItem('tw_keyboard_mode','desktop');
+    await page.addInitScript(mode=>{
+      localStorage.setItem('tw_keyboard_mode',mode);
       localStorage.setItem('tw_lang','zh');
-      localStorage.setItem('tw_bound','["isolated"]');
+      localStorage.setItem('tw_bound','["isolated","destination"]');
       // Use xterm's DOM renderer to verify actual output without screenshot heuristics.
       const context=HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext=function(kind,...args){
         return kind.includes('webgl') ? null : context.call(this,kind,...args);
       };
-    });
+    },device);
     await page.goto('https://fixture.test/');
+    if (touch) {
+      await page.locator('.app[data-device="'+device+'"]').waitFor();
+      const item=page.locator('.session-window-row[data-window-id="@1"]');
+      if (!await page.locator('.drawer.open').count()) await page.locator('.hamburger').first().tap();
+      await item.locator('.session-window-menu').tap();
+      const open=page.locator('.window-transfer-open');
+      await open.tap();
+      const destination=page.locator('.window-transfer-target');
+      assert.equal(await destination.locator('small').innerText(),'1');
+      await page.locator('.action-sheet .bind-sheet-back').tap();
+      await open.tap();
+      await destination.tap();
+      await page.locator('.window-transfer-confirm button').last().tap();
+      await page.waitForFunction(()=>localStorage.getItem('tw_bound')==='["destination"]');
+      assert.deepEqual(transfers,[{source:session,target,window:'@1',last:true}]);
+      assert.equal(await page.locator('.window-transfer-confirm').count(),0);
+      assert.deepEqual(errors,[]);
+      console.log(engine.name(),device,'menu transfer passed');
+      return;
+    }
     const cell = id => page.locator('.desktop-cell[data-pane="'+id+'"]');
     const a=cell('%1'),b=cell('%2');
     await b.locator('.terminal.desktop-input').waitFor();
@@ -110,6 +143,7 @@ async function check(engine, files) {
     assert.equal(await page.locator('.topbar [title="想法"]').count(),0);
     const idea=a.locator('.pane-draft .dock-page.chat .quick-scroll > :first-child + .idea-entry');
     await idea.click();
+    await page.locator('.idea-input').fill('unsaved idea');
     await page.locator('.idea-panel .cmd-close').click();
     const editor=a.locator('.pane-draft textarea.input-text');
     const draft=a.locator('.pane-draft');
@@ -254,6 +288,35 @@ async function check(engine, files) {
     await page.keyboard.press('Escape');
     assert.equal(await picker.getAttribute('aria-expanded'),'false');
     await paint(['%2'],'after-picker');
+
+    // Move the selected split as a unit and verify that cancelling is side-effect free.
+    const row=page.locator('.session-window-row[data-window-id="@1"]');
+    const dest=page.locator('section[data-session-name="destination"]');
+    await row.hover();
+    await row.locator('.session-window-menu').click();
+    await page.locator('.window-transfer-open').click();
+    await page.locator('.window-transfer-target').first().click();
+    const confirm=page.locator('.window-transfer-confirm');
+    await confirm.locator('button').first().click();
+    assert.equal(transfers.length,0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0,0);
+    await row.dragTo(dest.locator('.session-section-header'));
+    await confirm.locator('button').last().click();
+    await dest.locator('.session-window-row.is-current[data-window-id="@1"]').waitFor();
+    assert.deepEqual(transfers,[{source:session,target,window:'@1',last:true}]);
+    assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('tw_bound'))),['destination']);
+    await a.locator('.cc-text').waitFor();
+    assert.equal(await a.locator('.cc-text').inputValue(),'private-conversation');
+    await a.locator('.cc-quick .idea-entry').click();
+    assert.equal(await page.locator('.idea-input').inputValue(),'unsaved idea');
+    await page.locator('.idea-panel .cmd-close').click();
+    await b.locator('.pane-draft-trigger').click();
+    assert.equal(await b.locator('.pane-draft textarea.input-text').inputValue(),'kept-by-B');
+    await b.locator('.pane-draft-trigger').click();
+    await type(b,'d');
+    assert.deepEqual(writes.at(-1),{path:'/api/input',pane:'%2',hex:'64'});
     assert.deepEqual(errors,[]);
     console.log(engine.name(),{dualOutputMs:dual,mixedOutputMs:mixed,keyRequestMs:latencies,opens});
   } catch (error) {
@@ -279,6 +342,10 @@ async function main(){
     bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
     format:'esm',splitting:true,outdir:'dist',
   });
-  for(const engine of [chromium,webkit])await check(engine,outputFiles);
+  for(const engine of [chromium,webkit]) {
+    await check(engine,outputFiles);
+    await check(engine,outputFiles,'mobile');
+    await check(engine,outputFiles,'tablet');
+  }
 }
 main().catch(e=>{ console.error(e);process.exitCode=1; });

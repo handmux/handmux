@@ -555,6 +555,14 @@ export const deleteWindow = (id: string, scope: 'window' | 'session', expected?:
   req(`/api/windows?window=${encodeURIComponent(id)}&scope=${scope}`, {
     method: 'DELETE', ...(expected ? { body: JSON.stringify({ expected }) } : {}),
   });
+export async function transferWindow(source: TmuxSession, target: TmuxSession, window: string,
+  before: string | undefined, last: boolean): Promise<string> {
+  const result = recordOf(await req('/api/windows/transfer', {
+    method: 'POST', body: JSON.stringify({ source, target, window, before, last }), timeoutMs: 15_000,
+  }));
+  if (typeof result?.id !== 'string') throw new Error('Invalid window transfer response');
+  return result.id;
+}
 export const swapWindows = (a: string, b: string): Promise<unknown> =>
   req('/api/windows/swap', { method: 'POST', body: JSON.stringify({ a, b }) });
 export const splitPane = (pane: string, dir: string): Promise<unknown> =>

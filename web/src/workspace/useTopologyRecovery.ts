@@ -79,6 +79,10 @@ export function useTopologyRecovery({ paneRequests, authentication, workspace, d
         }
         await openSession(replacement, null, {
           isCancelled: cancelled,
+          // Transferring the last Rex window leaves an empty, still-bound session.
+          // A successful fresh empty read must release the old input target.
+          onEmptyRexSession: () => setCurrent(active =>
+            active?.session.id === expected.session.id && active.window.id === expected.window.id ? null : active),
         });
       } catch (recoveryError) {
         handledAuth(recoveryError);
