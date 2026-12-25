@@ -27,7 +27,7 @@ const responses = {
 };
 async function check(engine, files) {
   const browser = await engine.launch();
-  const page = await browser.newPage({viewport:{width:1240,height:740}});
+  const page = await browser.newPage({viewport:{width:1820,height:740}});
   const errors=[],writes=[],opens=[],connections=new Map();
   try {
     page.setDefaultTimeout(8000);
@@ -109,12 +109,25 @@ async function check(engine, files) {
     const editor=a.locator('.pane-draft textarea.input-text');
     const draft=a.locator('.pane-draft');
     const initial=await draft.boundingBox();
-    assert.equal(initial.width,420);
+    assert.equal(initial.width,680);
     await editor.fill('line\n'.repeat(12));
     await page.waitForFunction(height=>document.querySelector('.pane-draft').offsetHeight>height+60,initial.height);
     await editor.fill('line\n'.repeat(60));
     assert.ok(await editor.evaluate(el=>el.clientHeight>60 && el.scrollHeight>el.clientHeight));
     await editor.fill('kept-by-A');
+    const minimize=a.locator('.pane-draft-head button');
+    await minimize.hover();
+    await page.mouse.down();
+    assert.ok(await editor.evaluate(el=>el===document.activeElement),'minimize must not blur the editor before click');
+    await page.mouse.up();
+    assert.ok(await draft.isHidden(),'first click must collapse the focused draft');
+    await a.locator('.pane-draft-trigger').click();
+    assert.equal(await editor.inputValue(),'kept-by-A');
+    await b.hover();
+    await page.waitForTimeout(220);
+    assert.equal(await a.locator('.pane-tools').evaluate(el=>getComputedStyle(el).opacity),'0.3');
+    assert.equal(await b.locator('.pane-tools').evaluate(el=>getComputedStyle(el).opacity),'1');
+    assert.ok(await editor.evaluate(el=>el===document.activeElement));
     await b.locator('.terminal.desktop-input').click();
     await page.keyboard.press('Shift+Enter');
     const second=b.locator('.pane-draft textarea.input-text');
@@ -141,7 +154,7 @@ async function check(engine, files) {
     const narrow=await a.boundingBox(), constrained=await draft.boundingBox();
     assert.ok(constrained.width<420 && constrained.width<=narrow.width && constrained.height<=narrow.height);
     assert.ok(await a.locator('.pane-draft-head button').isVisible());
-    await page.setViewportSize({width:1240,height:740});
+    await page.setViewportSize({width:1820,height:740});
     await b.locator('.terminal.desktop-input').click();
     await a.locator('.pane-draft .input-send').click();
     await draft.waitFor({state:'hidden'});

@@ -12,7 +12,7 @@ const clamp = (value:number, min:number, max:number) => Math.max(0, Math.min(max
 // from the visible, clamped box, even after a split or sidebar resize.
 function useFloatingDraft() {
   const panel = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState<Geometry>({right:0,bottom:0,width:420});
+  const [box, setBox] = useState<Geometry>({right:0,bottom:0,width:680});
   const drag = useRef<{x:number;y:number;resize:boolean;start:Required<Geometry>}>();
   const begin = (event:PointerEvent<HTMLDivElement>, resize:boolean) => {
     const node = panel.current;
@@ -90,7 +90,9 @@ export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
         <div className="pane-draft-head">
           <div className="pane-draft-grip" {...gesture(false)} />
           <div className="pane-draft-resize" {...gesture(true)} />
-          <button type="button" disabled={sending} aria-label={t('dock.kbdHide')} onClick={() => dismiss(true)}>
+          <button type="button" disabled={sending} aria-label={t('dock.kbdHide')}
+            onPointerDown={event => { if (event.button === 0) event.preventDefault(); }}
+            onClick={() => dismiss(true)}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
           </button>
         </div>
