@@ -2252,6 +2252,14 @@ describe('App management dimensions', () => {
     expect(a.dataset.active).toBe('true');
     expect(terminal.byPane.get('%2')?.autoFocusInput).toBe(false);
     expect(a.querySelector('.pane-lens')).toBeNull();
+    fireEvent.pointerDown(requiredElement(view.container,'.topbar'),{button:0});
+    expect(view.container.querySelector('.desktop-cell[data-active]')).toBeNull();
+    fireEvent.keyDown(document.body,{key:'x'});
+    expect(terminal.forwardPageKey).not.toHaveBeenCalled();
+    fireEvent.pointerDown(a,{button:0});
+    expect(a.dataset.active).toBe('true');
+    fireEvent.keyDown(document.body,{key:'x'});
+    expect(terminal.forwardPageKey).toHaveBeenCalledOnce();
     fireEvent.click(within(a).getByRole('button',{name:'编辑终端草稿'}));
     expect(requiredElement(document,'.pane-draft').hidden).toBe(false);
     expect(a.dataset.sendTarget).toBe('true');

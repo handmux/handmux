@@ -94,7 +94,7 @@ export function useWorkspaceInput({
       const owner = restoreOwner.current;
       restoreOwner.current = null;
       const raf = requestAnimationFrame(() => {
-        if (lens !== 'terminal') return;
+        if (lens !== 'terminal' || document.querySelector('.desktop-grid[data-unselected]')) return;
         if (owner === 'terminal') focusTerminal();
         else dockRef.current?.focusComposer?.();
       });
@@ -107,6 +107,7 @@ export function useWorkspaceInput({
     if (device === 'mobile' || overlayOpen || !paneId) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && (previewingSidebar || topOverlayStackEntry('escape'))) return;
+      if (desktop && document.querySelector('.desktop-grid[data-unselected]')) return;
       const draft = isDraftShortcut(event);
       // The hidden command input belongs to the terminal. Draft editors keep
       // their own Shift+Enter newline, including during IME composition.

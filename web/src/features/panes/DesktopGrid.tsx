@@ -52,14 +52,15 @@ export function useDesktopGridMode(current:CurrentWorkspace|null, enabled:boolea
 type Dispatchers = Map<string,ReturnType<typeof useTerminalInputQueue> & {failed:(error:unknown)=>void}>;
 type GridCell = {
   ctx: DesktopContext; current: CurrentWorkspace; cell: Cell;
-  grid: DraftGrid; dispatchers: Dispatchers; highlighted: boolean;
+  grid: DraftGrid; dispatchers: Dispatchers; highlighted: boolean; hasSelection: boolean;
   realtime:boolean; activeLayer:number; maximized: string | null; setMaximized: (value:string | null) => void;
   reportLens: (pane:string,chat:boolean) => void;
 };
 
-function DesktopCell({ctx,current,cell,grid,dispatchers,highlighted,realtime,activeLayer,maximized,setMaximized,reportLens}: GridCell) {
+function DesktopCell({ctx,current,cell,grid,dispatchers,highlighted,hasSelection,realtime,activeLayer,maximized,setMaximized,reportLens}: GridCell) {
   const {pane,x,y,width,height,layer} = cell;
   const selected = current.paneId === pane.id;
+  const active = selected && hasSelection;
   const expanded = maximized === pane.id;
   const hidden = activeLayer !== layer || (!!maximized && !expanded);
   const workspace = {...ctx.workspace, current:{...current,paneId:pane.id}};
@@ -117,7 +118,7 @@ function DesktopCell({ctx,current,cell,grid,dispatchers,highlighted,realtime,act
     maximized:expanded,maximize:current.panes.length > 1 ? () => { select(); setMaximized(expanded ? null : pane.id); } : undefined,
   });
   return <section className={`desktop-cell pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}
-    data-active={selected || undefined} data-send-target={highlighted || undefined}
+    data-active={active || undefined} data-send-target={highlighted || undefined}
     data-pane={pane.id} hidden={hidden} aria-label={terminalPaneLabel(pane)}
     onContextMenu={tools.onContextMenu} onPointerDownCapture={event => {
       if (event.button === 0 && event.currentTarget.contains(event.target as Node)) select();
@@ -130,7 +131,7 @@ function DesktopCell({ctx,current,cell,grid,dispatchers,highlighted,realtime,act
       <ConversationPane {...conversation}/>
       <ConversationDock {...conversation} observationPaused={hidden}/>
     </> : <TerminalPane {...base} surface={{...surface,projectCarrierReady:surface.projectCarrierReady && !hidden}} toolsHost={toolsHost} terminalInputQueue={terminalInputQueue}
-      input={{...ctx.input,terminalOverlayOpen:ctx.input.terminalOverlayOpen || !selected,
+      input={{...ctx.input,terminalOverlayOpen:ctx.input.terminalOverlayOpen || !active,
         focusDraft:edit,focusTerminal:() => handles.termRef.current?.focusInput(),
         setTerminalFocused}}/>}
     {tools.toolbar}
@@ -143,6 +144,20 @@ export function DesktopGrid({ctx,current}: {ctx:DesktopContext;current:CurrentWo
   const layers = [...new Set(cells.map(cell => cell.layer))];
   const visiblePanes = cells.filter(cell => cell.layer === activeLayer).map(cell=>cell.pane);
   const capabilities = terminalSessionCapabilities(current.session);
+  // The host keeps a current pane even when focus leaves the local grid.
+  const [hasSelection,setHasSelection] = useState(true);
+  useLayoutEffect(() => { setHasSelection(true); }, [current.paneId]);
+  useEffect(() => {
+    const outside = (event: PointerEvent) => {
+      if (event.button > 0 || !(event.target instanceof Element) || event.target.closest('.desktop-cell')) return;
+      if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.desktop-cell')) {
+        document.activeElement.blur();
+      }
+      setHasSelection(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, []);
   const [maximized,setMaximized] = useState<string|null>(null);
   const [highlight,highlightTarget] = useState<string|null>(null);
   const [lens,setLens] = useState<Record<string,boolean>>({});
@@ -166,12 +181,16 @@ export function DesktopGrid({ctx,current}: {ctx:DesktopContext;current:CurrentWo
       if (type === 'key') dispatch?.sendKey(value);else dispatch?.sendLiveText(value);
     },
   };
-  return <div ref={host} className="desktop-grid pane-surface-page">
+  const activate = (event: {target: EventTarget}) => {
+    if (event.target instanceof Element && event.target.closest('.desktop-cell')) setHasSelection(true);
+  };
+  return <div ref={host} className="desktop-grid pane-surface-page" data-unselected={!hasSelection || undefined}
+    onFocusCapture={activate} onPointerDownCapture={activate}>
     {layers.length > 1 && <div className="pane-layers"><Dropdown ariaLabel={t('drawer.paneSwitcher')}
       value={current.paneId} onChange={ctx.windowSelection.selectPane}
       options={cells.map(({pane,layer},i)=>({value:pane.id,label:(layer+1)+' · '+(i+1)+' '+terminalPaneLabel(pane)}))}/>
     </div>}
-    {cells.map(cell => <DesktopCell key={cell.pane.id} cell={cell} {...{ctx,current,grid,dispatchers,setMaximized,reportLens,activeLayer}}
+    {cells.map(cell => <DesktopCell key={cell.pane.id} cell={cell} {...{ctx,current,grid,dispatchers,hasSelection,setMaximized,reportLens,activeLayer}}
       realtime={realtime.has(cell.pane.id)} maximized={expanded} highlighted={highlight === cell.pane.id}/>)}
     {!expanded && capabilities.manage && dividers.filter(d => visiblePanes.some(p=>p.id===d.pane)).map(split => <PaneDivider
       key={JSON.stringify([split.pane,split.axis,split.position,split.start,split.end])}
