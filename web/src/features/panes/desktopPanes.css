@@ -28,7 +28,7 @@
 /* The controls respond to this pane's width, independent of device and sidebars. */
 .app[data-device=desktop] .pane-surface-page:not(.desktop-grid) {container:pane / inline-size;}
 .pane-tools {
-  position:absolute; right:8px; top:8px; z-index:12; display:flex; gap:2px;
+  position:absolute; right:8px; top:8px; z-index:12; display:flex; justify-content:flex-end; gap:2px;
   align-items:center; max-width:calc(100% - 16px); padding:1px 3px; white-space:nowrap;
   border-radius:10px; color:#e8ecf0; background:#24272cea;
   border:1px solid #ffffff1c; backdrop-filter:blur(12px); transition:opacity .14s;
@@ -44,9 +44,11 @@
   appearance:none; display:inline-flex; align-items:center; justify-content:center; color:inherit; background:transparent;
   border:0; border-radius:6px; height:30px; min-width:30px; padding:0 6px; font:inherit; font-size:12px; cursor:pointer;
 }
+.pane-tools > :not(.pane-status) {flex:none;}
 .pane-tools svg,.pane-menu svg {width:16px;height:16px;flex:none;}
 .pane-tools button:hover,.pane-menu button:hover {background:#8883;}
 .pane-lens { display:flex; align-items:center; gap:2px; }
+.pane-draft-slot:not(:empty) + .pane-lens::before,
 .pane-lens:not(:last-child)::after {
   content:""; width:1px; height:16px; margin:0 3px; background:currentColor; opacity:.18;
 }
@@ -79,14 +81,14 @@
   .pane-tools:has(.pane-more) .pane-max {display:none;}
 }
 @container pane (max-width:194px) {
-  .pane-lens button[aria-pressed=true] {display:none;}
+  .pane-lens {gap:0;}
+  .pane-lens::before,.pane-lens::after {display:none;}
   .pane-tools {gap:0;right:2px;max-width:calc(100% - 4px);padding:1px;}
   .pane-status .pane-connection span:last-child {display:none;}
   .pane-status .pane-connection {width:30px;}
 }
-@container pane (max-width:132px) {
-  .pane-lens::after {display:none;}
-  .pane-tools button,.pane-status .pane-connection {min-width:0; width:min(30px, 23cqw); padding:0;}
+@container pane (max-width:158px) {
+  .pane-tools button,.pane-status .pane-connection {min-width:0; width:min(30px, calc((100cqw - 8px) / 5)); padding:0;}
 }
 .pane-menu-backdrop { position:fixed;inset:0;z-index:var(--z-overlay-dialog,900); }
 .pane-menu { position:fixed;width:196px;max-height:calc(100dvh - 12px);overflow:auto;border:1px solid #fff2;border-radius:13px;

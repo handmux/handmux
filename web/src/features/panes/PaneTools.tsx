@@ -54,6 +54,7 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
   const chatLabel = t('settings.group_chat');
   const toolbar = <div className="pane-tools" role="group" aria-label={label} data-open={open || undefined}>
     {!chat && <div className="pane-status" ref={setStatusHost}/>}
+    {!chat && <div className="pane-draft-slot" ref={setDraftHost}/>}
     {canChange && <span className="pane-lens">
       <button type="button" title={terminalLabel} aria-label={terminalLabel} aria-pressed={!chat} onClick={() => change('terminal')}>
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -66,7 +67,6 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
         </svg>
       </button>
     </span>}
-    {!chat && <div className="pane-draft-slot" ref={setDraftHost}/>}
     {maximize && <button type="button" className="pane-max" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
       <MaximizeIcon restore={maximized}/></button>}
     {actions && <button type="button" className="pane-more" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}

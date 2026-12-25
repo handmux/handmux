@@ -206,9 +206,25 @@ async function check(engine, files) {
         assert.ok(await button.getAttribute('title'));
       }
     };
+    const fixedControls=async()=>a.evaluate(cell=>{
+      const saved=cell.style.width;
+      try {
+        return [saved,'190px','140px'].map(width=>{
+          cell.style.width=width;
+          return [...cell.querySelectorAll('.pane-lens button,.pane-max,.pane-more')].map(button=>{
+            const {x,y,width,height}=button.getBoundingClientRect();
+            return [x,y,width,height];
+          });
+        });
+      } finally {cell.style.width=saved;}
+    });
     await checkMode(0);
+    const positions=await fixedControls();
+    for(const controls of positions) assert.ok(controls[0][2]>0 && controls[1][2]>0);
+    assert.ok((await keyboard.boundingBox()).x < (await modes.first().boundingBox()).x);
     await modes.last().click();
     await checkMode(1);
+    assert.deepEqual(await fixedControls(),positions);
     assert.equal(await keyboard.count(),0);
     await a.locator('.cc-text').fill('private-conversation');
     latencies.push(await type(b,'c'));
