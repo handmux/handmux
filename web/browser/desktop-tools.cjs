@@ -3,6 +3,75 @@ const assert = require('node:assert/strict');
 const {build} = require('esbuild');
 const {chromium, webkit} = require('playwright');
 
+async function checkToolPanels(page) {
+  await page.setViewportSize({width:320,height:640});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  let baseline;
+  for (const kind of ['ideas','schedule']) {
+    await page.evaluate(kind => window.openPanel(kind), kind);
+    const panel = page.locator('.standard-tool-panel');
+    await panel.waitFor();
+    for (const tone of ['dusk','ink','light']) {
+      const values = await panel.evaluate((el,tone) => {
+        el.closest('.app').dataset.chatTone = tone;
+        const close = el.querySelector('.cmd-close');
+        return [getComputedStyle(el).backgroundColor, getComputedStyle(el).color,
+          getComputedStyle(el.querySelector('.tool-sheet-ic')).color, el.offsetHeight,
+          el.querySelector('.standard-tool-head').offsetHeight, close.offsetWidth, close.offsetHeight];
+      },tone);
+      baseline ??= values;
+      assert.deepEqual(values,baseline,kind+' '+tone);
+      assert.equal(values[0],'rgb(35, 36, 39)');
+      assert.deepEqual(values.slice(-2),[44,44]);
+    }
+    // A translated workspace and a portal account for the keyboard differently.
+    const bounds = await panel.evaluate((el,kind) => {
+      const host = el.closest('.app');
+      host.style.setProperty('--form-height','340px');
+      if (kind === 'ideas') host.style.transform = 'translateY(-300px)';
+      else host.style.setProperty('--overlay-keyboard-inset','300px');
+      const {top,bottom} = el.getBoundingClientRect();
+      host.removeAttribute('style');
+      return [top,bottom];
+    },kind);
+    assert.deepEqual(bounds,[12,340]);
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    if (kind === 'ideas') {
+      const input = page.locator('.idea-input');
+      assert.equal(await input.evaluate(el=>getComputedStyle(el).fontSize),'16px');
+      await input.fill('example');
+      await page.locator('.idea-act').click();
+      await page.locator('.idea-text').click();
+      assert.equal(await input.inputValue(),'example');
+      assert.ok(await panel.evaluate(el=>[...el.querySelectorAll('button')].every(b=>b.offsetWidth>=44 && b.offsetHeight>=44)));
+      await page.locator('.idea-cancel').click();
+    } else {
+      await page.locator('.scheduled-head-action').click();
+      await page.locator('.scheduled-value-button').first().click();
+      const picker = page.locator('.scheduled-picker-layer .settings-card');
+      assert.equal(await picker.evaluate(el=>getComputedStyle(el).backgroundColor),baseline[0]);
+      assert.match(await picker.locator('input').first().evaluate(el=>getComputedStyle(el).colorScheme),/dark/);
+      assert.ok(await picker.evaluate(el=>el.contains(document.activeElement)));
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await picker.evaluate(el=>el.contains(document.activeElement)));
+      await picker.locator('.sheet-cancel').click();
+      await page.locator('.scheduled-message-card textarea').fill('draft');
+      await panel.locator('.cmd-close').click();
+      const confirm = page.locator('.scheduled-confirm-layer .settings-confirm');
+      assert.ok(await confirm.evaluate(el=>el.contains(document.activeElement)));
+      await confirm.locator('button').first().click();
+      assert.equal(await page.locator('.scheduled-message-card textarea').inputValue(),'draft');
+      await panel.locator('.cmd-close').click();
+      await confirm.locator('button.danger').click();
+      await panel.waitFor({state:'detached'});
+      continue;
+    }
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await panel.locator('.cmd-close').click();
+    await panel.waitFor({state:'detached'});
+  }
+}
+
 async function check(engine, files) {
   const browser = await engine.launch();
   try {
@@ -176,6 +245,7 @@ async function check(engine, files) {
       await page.locator('.chat-gate-btn.primary').click();
       assert.equal(await page.evaluate(()=>window.responses),1);
     }
+    await checkToolPanels(page);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),'passed');
   } finally { await browser.close(); }
@@ -197,6 +267,18 @@ async function main() {
       import {GitReader} from './src/components/GitReader.tsx';
       const root = createRoot(document.querySelector('main'));
       import ProjectPage from './src/projectTask/ProjectPage.tsx';
+      import IdeaPanel from './src/components/IdeaPanel.tsx';
+      import ScheduledMessagesSheet from './src/components/ScheduledMessagesSheet.tsx';
+      window.openPanel = kind => {
+        const close = () => root.render(null);
+        const snapshot = {serverNow:Date.now(),timeZone:'UTC',tasks:[],exceptions:[]};
+        root.render(<div className="app chat-tone-surface" data-device="mobile" data-chat-tone="light">
+          {kind === 'ideas' ? <IdeaPanel open window="example" session="demo" label={'long project '.repeat(10)}
+            micAvailable onClose={close} onSend={()=>{}}/> :
+            <ScheduledMessagesSheet scope={{tmuxSession:'demo',paneId:'%1'}} run={{agentId:'test',sessionId:'demo',paneId:'%1',runId:'run'}}
+              controller={{snapshot,refresh:async()=>snapshot}} onClose={close}/>}
+        </div>);
+      };
       window.home = mode => root.render(<div className="project-ui" data-mode={mode}>
         <ProjectPage desktop={mode==='desktop'} projectId="demo" description={'Example '.repeat(140)}
           items={[]} repositoryRoot={null} scrollTop={0} onScrollChange={()=>{}} />
@@ -226,6 +308,10 @@ async function main() {
       root.render(<BrowserSheet browser={{open:false,accessEnabled:false,tabs:[],history:[],consentOpen:true,enableAccess:doc}}
         staticPreview={{tabs:[]}} />);
     `}, external:['/icons/*.svg','/fonts/*'],loader:{'.svg':'text','.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl'},
+    // The fixture never records audio. Supply the URL normally emitted by Vite.
+    plugins:[{name:'worker-url',setup(build) {
+      build.onLoad({filter:/pcm-worklet[.]ts$/},()=>({contents:"export default '/unused-worker.js'"}));
+    }}],
     bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
     format:'esm',splitting:true,outdir:'dist',
   });

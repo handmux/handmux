@@ -1998,7 +1998,6 @@ div.workspace-restore-errors { padding-left: 10px; }
 .cmd-panel.history { min-height: min(40vh, var(--sheet-limit, 100dvh)); }
 .cmd-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #33353a; }
 .cmd-title { font-size: 16px; font-weight: 600; margin-right: auto; display: flex; align-items: center; gap: 7px; }
-.idea-head-count { font-size: 11px; font-weight: 600; color: #a8c4e0; background: #3d5068; border-radius: 8px; padding: 1px 6px; }
 .cmd-close { flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; padding: 0; border: none; border-radius: 50%;
   background: rgba(120,120,128,.16); color: rgba(235,235,245,.55);
@@ -2170,46 +2169,80 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .cmd-dd-opt:active { background: #3a3a3c; }
 .cmd-dd-opt svg { width: 16px; height: 16px; }
 
-/* Idea panel: same bottom-sheet chrome as the command panel (reuses .cmd-backdrop / .cmd-head /
-   .cmd-title / .cmd-close / .cmd-empty). One compose row (add+edit, with the push-to-talk mic) over a
-   draggable list. */
-.idea-panel {
-  position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-sheet);
-  min-height: min(50vh, var(--sheet-limit, 100dvh)); max-height: min(80vh, var(--sheet-limit, 100dvh));
-  display: flex; flex-direction: column;
-  background: #232427; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
+/* Ideas and schedules share the app's dark sheet palette. Schedule submenus and
+   confirmations are portal siblings, so scope the tokens to those layers too. */
+.standard-tool-panel, .scheduled-overlay-layer, .scheduled-confirm-layer {
+  color-scheme: only dark;
+  --ct-overlay: #232427;
+  --ct-ink: #f2f2f7;
+  --ct-muted: #aaaeb8;
+  --ct-line: #3a3b40;
+  --ct-chip: #303136;
+  --ct-chip-2: #1b1c1f;
+  --ct-chip-line: #62636a;
+  --ct-accent: #70b5ff;
+  --ct-err-ink: #ff817a;
+  --ct-err-bg: rgba(255,69,58,.14);
 }
-.idea-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #33353a; }
+.standard-tool-panel:is(.idea-panel, .scheduled-sheet) {
+  position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px);
+  display: flex; flex-direction: column; margin-inline: auto; max-width: 540px;
+  height: min(68dvh, var(--sheet-limit, 100dvh)); min-height: 0; max-height: var(--sheet-limit, 100dvh);
+  background: var(--ct-overlay); color: var(--ct-ink);
+  border-radius: 18px 18px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
+}
+.standard-tool-panel:focus { outline: none; }
+.standard-tool-panel .standard-tool-head { display: block; padding: 0 10px 6px 16px; }
+.standard-tool-header { display: flex; align-items: center; min-height: 44px; gap: 8px; }
+.standard-tool-header .tool-sheet-title { font: 600 17px/22px -apple-system, system-ui, sans-serif; letter-spacing: -.2px; }
+.standard-tool-subtitle {
+  color: var(--ct-muted); margin: 0 6px 4px 0; font-size: 12px; line-height: 17px;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.standard-tool-header .cmd-close {
+  width: 44px; height: 44px; color: var(--ct-muted);
+  background: radial-gradient(circle, rgba(120,120,128,.2) 14px, transparent 15px);
+}
+.standard-tool-header .cmd-close:active { color: white; background-color: #ffffff12; }
+.standard-tool-panel button:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: -2px; }
+.standard-tool-panel button { touch-action: manipulation; }
+.idea-panel { z-index: var(--z-overlay-sheet); }
+@media (prefers-reduced-motion: no-preference) {
+  .idea-panel { animation: tool-sheet-up .28s cubic-bezier(.22,.61,.36,1); }
+}
+.idea-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.idea-head-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ct-muted); background: var(--ct-chip); border-radius: 9px; padding: 2px 7px; }
+.idea-compose { display: flex; align-items: flex-end; gap: 6px; padding: 10px 12px; border-bottom: .5px solid var(--ct-line); }
 .idea-input {
-  flex: 1; min-width: 0; resize: none; max-height: 96px; padding: 8px 10px;
-  border: 1px solid #3a3c42; border-radius: 8px; background: #1b1c1f; color: #e6e6e6;
-  font: 14px/1.4 -apple-system, system-ui, sans-serif;
+  flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: 96px; padding: 8px 10px;
+  border: 1px solid var(--ct-line); border-radius: 10px; background: var(--ct-chip-2); color: var(--ct-ink);
+  font: 16px/1.4 -apple-system, system-ui, sans-serif;
 }
+.idea-input::placeholder { color: var(--ct-muted); }
 .idea-input:focus { outline: none; border-color: var(--blue); }
 .idea-compose.recording .idea-input { border-color: var(--green); }
 .idea-compose.recognizing .idea-input { border-color: var(--blue); }
-/* Mic + add form one round-button cluster at the box's bottom-right. The shared MicButton is
-   absolute-anchored for the dock; here it's a normal flex item, same 34px circle as the add ＋. */
-.idea-compose .input-mic { position: static; right: auto; bottom: auto; flex: none; }
-.idea-act { flex: none; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center;
-  border: none; border-radius: 50%; background: var(--blue); color: #fff; padding: 0; touch-action: manipulation; }
-.idea-act:disabled { background: rgba(0,0,0,.25); color: #b6c0cc; opacity: .55; }
+.idea-compose .input-mic { position: static; flex: none; width: 44px; height: 44px; }
+.idea-act { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 50%; background: var(--blue); color: #fff; padding: 0; }
+.idea-act:disabled { background: var(--ct-chip); color: var(--ct-muted); }
+.idea-act:active:not(:disabled) { background: var(--blue-press); }
 .idea-act svg { width: 20px; height: 20px; display: block; }
-.idea-cancel { flex: none; background: none; border: none; color: #aaa; font-size: 13px; padding: 9px 4px; touch-action: manipulation; }
-.idea-list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 6px 0 12px; }
-/* Center the empty hint in the now-taller sheet so it doesn't float at the top. */
+.idea-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); }
 .idea-list:has(.cmd-empty) { display: flex; align-items: center; justify-content: center; }
-.idea-row { display: flex; align-items: center; gap: 6px; padding: 0 8px 0 4px; background: #232427; }
-.idea-row.editing { background: #262a31; }
-.idea-row.dragging { background: #2c2f36; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,.45); }
-.idea-handle { flex: none; background: none; border: none; color: #777; font-size: 20px; line-height: 1;
-  padding: 11px 16px; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
-.idea-text { flex: 1; min-width: 0; padding: 11px 0; font-size: 14px; line-height: 1.35; color: #e6e6e6;
-  white-space: pre-wrap; overflow-wrap: anywhere; touch-action: manipulation; }
-.idea-text:active { color: #9db8ff; }
-.idea-send { flex: none; background: #2c2e33; color: #9db8ff; border: none; border-radius: 8px;
-  padding: 6px 10px; font-size: 13px; touch-action: manipulation; }
-.idea-del { flex: none; background: none; border: none; color: #888; font-size: 14px; padding: 6px 8px; touch-action: manipulation; display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 44px; }
+.idea-list .cmd-empty { color: var(--ct-muted); }
+.idea-row { display: flex; align-items: center; gap: 2px; padding-inline: 2px 8px; border-bottom: .5px solid var(--ct-line); }
+.idea-row.editing { background: rgba(var(--blue-rgb),.12); }
+.idea-row.dragging { background: var(--ct-chip); border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,.45); }
+.idea-row button, .idea-cancel { background: transparent; border: 0; min-height: 44px; font: 14px/1.35 -apple-system, system-ui, sans-serif; }
+.idea-row .idea-handle { flex: none; width: 44px; color: var(--ct-muted); font-size: 20px;
+  padding: 0; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
+.idea-row .idea-text { flex: 1; min-width: 0; padding: 12px 4px; font-size: 15px; text-align: start;
+  color: var(--ct-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.idea-send, .idea-cancel, .idea-del { flex: none; min-width: 44px; max-width: 24%; padding: 6px; color: var(--ct-accent); overflow-wrap: anywhere; }
+.idea-del { color: var(--ct-err-ink); }
+.idea-row button:not(.idea-handle):active, .idea-cancel:active { background: var(--ct-chip); }
 
 /* Changelog is a full-screen child of Settings, using the same navigation bar and centred content. */
 .changelog-page { z-index: var(--z-overlay-sheet); }
