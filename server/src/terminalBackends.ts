@@ -42,6 +42,8 @@ export type TerminalSession = TmuxSession | (TmuxSession & {
   backend: 'rex'; binding: string; capabilities: TerminalBackendCapabilities;
 });
 
+interface RexSessionHint { id: string; binding: string; label: string | undefined }
+
 type RexResource = (RexSessionTarget & { kind: 's' })
   | (RexWindowTarget & { kind: 'w' })
   | (RexPaneTarget & { kind: 'p' });
@@ -319,12 +321,13 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     if (reservedRexLabels.has(name)) throw new RexTerminalError(409, 'REX_SESSION_CREATING', 'A Rex session with this name is being updated');
     reservedRexLabels.add(name);
   };
+  const managementKey = (target: RexSessionTarget) => `rex:manage:${target.instance}:${target.session}`;
   const manage = <T>(target: RexSessionTarget, response: RequestLifetime,
     operation: (terminal: RexTerminal, lifetime: RexRequestLifetime) => Promise<T>) => {
     const terminal = requireRex();
     return runRexRequest(response, () => new RexTerminalError(504, 'REX_MANAGE_TIMED_OUT',
       'Rex terminal management timed out. Refresh the session before retrying.'),
-    lifetime => serializePaneInput(`rex:manage:${target.instance}:${target.session}`, () => operation(terminal, lifetime)))
+    lifetime => serializePaneInput(managementKey(target), () => operation(terminal, lifetime)))
       .finally(() => { display = undefined; });
   };
   const rexWindow = (target: RexSessionTarget,
@@ -450,6 +453,22 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     renameRexWindow(id: string, name: string, response: RequestLifetime) {
       const target = requireResource(id, 'w');
       return manage(target, response, (terminal, lifetime) => terminal.renameWindow(target, name, lifetime));
+    },
+    async transferRexWindow(id: string, from: RexSessionHint, to: RexSessionHint,
+      before: string | undefined, last: boolean, response: RequestLifetime) {
+      const source = requireResource(id, 'w');
+      const target = requireResource(to.id, 's');
+      const anchor = before === undefined ? undefined : requireResource(before, 'w');
+      assertSameSession(source, requireResource(from.id, 's'));
+      if (anchor) assertSameSession(target, anchor);
+      if (source.instance !== target.instance || source.session === target.session) throw badInput();
+      if (from.binding !== `rex:${source.session}` || to.binding !== `rex:${target.session}`) throw badInput();
+      // Lock both sessions in stable order, including the native scope check.
+      const [first, second] = source.session < target.session ? [source, target] : [target, source];
+      await manage(first, response, (terminal, lifetime) =>
+        serializePaneInput(managementKey(second), () => terminal.transferWindow(
+          { ...source, label: from.label }, { ...target, label: to.label }, anchor?.window, last, lifetime)));
+      return rexWindowId({ ...target, window: source.window });
     },
     moveRexWindow(id: string, adjacentId: string, response: RequestLifetime) {
       const target = requireResource(id, 'w');

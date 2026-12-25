@@ -342,6 +342,16 @@ function createdBlock(result: Record<string, unknown>): string {
   return blocks[0];
 }
 
+async function readSessionList(call: Call) {
+  const result = await call('session.list');
+  if (result.sessions !== null && !Array.isArray(result.sessions)) throw invalidResponse();
+  return rowsOf(result.sessions).map(raw => {
+    const session = rexRecord(raw);
+    if (!isRexSession(session?.session_id)) throw invalidResponse();
+    return { id: session.session_id, name: nameOf(session.label) };
+  });
+}
+
 async function assertSessionNameAvailable(call: Call, label: string, ownSession?: string) {
   const { sessions } = await call('session.list');
   if (sessions !== null && !Array.isArray(sessions)) throw invalidResponse();
@@ -771,6 +781,24 @@ export function createRexTerminal(socket: string) {
         findWindow(windows, target.window);
         return request('session.set_window_label', { window_id: target.window, label });
       }),
+    transferWindow: (source: RexWindowTarget & { label: string | undefined }, target: RexSessionTarget & { label: string | undefined },
+      before: string | undefined, last: boolean, lifetime: RexRequestLifetime) =>
+      manage(source, lifetime, async (request, _windows, readView, call) => {
+        const sessions = await readSessionList(call);
+        for (const expected of [source, target]) {
+          if (!sessions.some(row => row.id === expected.session && (expected.label === undefined || row.name === expected.label))) throw topologyChanged();
+        }
+        const windows = await readView();
+        if ((windows.length === 1) !== last || !windows.some(row => row.id === source.window)) throw topologyChanged();
+        // Rex validates the destination anchor in the write. Attaching to the
+        // destination here would make this temporary connection the block owner.
+        await request('session.transfer_window', {
+          window_id: source.window, to_session_id: target.session, ...(before ? { before_window_id: before } : {}),
+        });
+      }).catch(error => {
+        if (error instanceof RexTerminalError && error.status === 404) throw topologyChanged();
+        throw error;
+      }),
     moveWindow: (target: RexWindowTarget, neighbor: RexWindowTarget, lifetime: RexRequestLifetime) =>
       manage(target, lifetime, (request, windows) => {
         findWindow(windows, target.window);
@@ -941,13 +969,7 @@ export function createRexTerminal(socket: string) {
     sessions: () => withControl(socket, async (call) => {
       const { instance, host } = await readInstance(call);
       if (!host) throw invalidResponse();
-      const result = await call('session.list');
-      if (result.sessions !== null && !Array.isArray(result.sessions)) throw invalidResponse();
-      const sessions = rowsOf(result.sessions).map(raw => {
-        const session = rexRecord(raw);
-        if (!isRexSession(session?.session_id)) throw invalidResponse();
-        return { id: session.session_id, name: nameOf(session.label) };
-      });
+      const sessions = await readSessionList(call);
       return { instance, sessions };
     }, undefined, DISCOVERY_TIMEOUT_MS),
     createSession: (name: string, cwd: string | undefined, attempt: RexCreateAttempt, lifetime: RexRequestLifetime): Promise<RexPaneTarget> => withControl(socket, async (call) => {

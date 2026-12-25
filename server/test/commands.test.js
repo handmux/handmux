@@ -9,7 +9,7 @@ import {
   paneInfo, paneLocation, sendText, sendHexInput, sendEnter, sendKey,
   openPaneOutputCapture,
   resizeWindow, resizePane, restoreWindowSize, newSession, paneCurrentPath, newWindow,
-  renameSession, renameWindow, sessionWindowCount, killWindow, swapWindows, wheelSeq, sendWheel,
+  renameSession, renameWindow, sessionWindowCount, killWindow, transferWindow, swapWindows, wheelSeq, sendWheel,
   splitPane, windowPaneCount, killPane, runPaneCommand, listAllPanes,
 } from '../src/tmux/commands.js';
 import { codexExitNoticeSessionId } from '../src/agents/codexExitNotice.js';
@@ -667,6 +667,59 @@ async function windowOwner(name) {
 }
 
 describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
+  it('transfers a live split before an anchor or after the last window with both sessions guarded', async () => {
+    if (!hasTmux) return;
+    const sourceName = SES + "_from";
+    const targetName = SES + "_to ' $test";
+    await execFile('tmux', ['new-session', '-d', '-s', sourceName]);
+    await execFile('tmux', ['new-session', '-d', '-s', targetName]);
+    try {
+      const source = await windowOwner(sourceName);
+      const target = await windowOwner(targetName);
+      const [{id}] = await listWindows(source.id);
+      const [{id: before}] = await listWindows(target.id);
+      await execFile('tmux', ['split-window', '-d', '-t', id]);
+      const pids = async () => (await execFile('tmux', ['list-panes', '-t', id, '-F', '#{pane_id}:#{pane_pid}'])).stdout;
+      const original = await pids();
+      const other = (await newWindow(source)).id;
+      expect(await transferWindow(id, source, target, before, true)).toBe('stale');
+      expect(await transferWindow(id, source, { ...target, epoch: '1:1' }, before, false)).toBe('stale');
+      expect(await transferWindow(id, { ...source, epoch: '1:1' }, target, before, false)).toBe('stale');
+      expect(await transferWindow(id, source, target, '@9999999', false)).toBe('stale');
+      expect(await transferWindow(before, source, target, undefined, false)).toBe('stale');
+      await execFile('tmux', ['link-window', '-d', '-s', id, '-t', SES + ':']);
+      expect(await transferWindow(id, source, target, before, false)).toBe('linked');
+      await execFile('tmux', ['unlink-window', '-t', SES + ':' + id]);
+      expect(await transferWindow(id, source, target, before, false)).toBe('moved');
+      expect(await pids()).toBe(original);
+      expect(await transferWindow(other, source, target, undefined, false)).toBe('stale');
+      expect(await transferWindow(other, source, target, undefined, true)).toBe('moved');
+      const windows = await listWindows(target.id);
+      expect(windows.map(w => w.id)).toEqual([id, before, other]);
+      expect(windows.find(w => w.active).id).toBe(before);
+      expect((await listSessions()).some(row => row.id === source.id)).toBe(false);
+    } finally {
+      for (const name of [sourceName, targetName]) await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+    }
+  });
+
+  it('refuses transfers into a grouped tmux destination without modifying its peers', async () => {
+    if (!hasTmux) return;
+    const from = await windowOwner(SES);
+    const name = SES + '_group';
+    const peer = name + '_peer';
+    await execFile('tmux', ['new-session', '-d', '-s', name]);
+    try {
+      const target = await windowOwner(name);
+      await execFile('tmux', ['new-session', '-d', '-s', peer, '-t', name]);
+      const windows = await listWindows(from.id);
+      expect(await transferWindow(windows[0].id, from, target, undefined, windows.length === 1)).toBe('stale');
+      expect((await listWindows(target.id)).length).toBe(1);
+    } finally {
+      for (const id of [peer, name]) await execFile('tmux', ['kill-session', '-t', '=' + id]).catch(() => {});
+    }
+  });
+
   it('checks the original server, session, window and scope at deletion time', async () => {
     if (!hasTmux) return;
     const name = SES + '_delete';

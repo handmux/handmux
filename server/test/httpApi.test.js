@@ -794,6 +794,32 @@ describe('REST API', () => {
     expect(cmds.killWindow).not.toHaveBeenCalled();
   });
 
+  it('POST /windows/transfer checks both independent session generations and preserves the requested scope', async () => {
+    const source = windowSession;
+    const target = { id: '$2', name: 'other', epoch: source.epoch, logicalId: 'a' };
+    const transferWindow = vi.fn().mockResolvedValueOnce('moved').mockResolvedValueOnce('stale').mockResolvedValueOnce('linked');
+    const workspace = { requestReconcile: vi.fn() };
+    const commands = { ...baseCommands, transferWindow, listSessions: vi.fn(async () => [source, target]) };
+    const api = request(appWith(commands, workspace));
+    const input = { source, target, window: '@1', before: '@3', last: true };
+    const post = changes => auth(api.post('/api/windows/transfer')).send({ ...input, ...changes });
+    await api.post('/api/windows/transfer').send(input).expect(401);
+    await post({ last: undefined }).expect(400);
+    await post({ target: source }).expect(400);
+    await post({ before: 'bad' }).expect(400);
+    await post({ source: { ...source, epoch: undefined } }).expect(409);
+    await post({ target: { ...target, logicalId: 'b' } }).expect(409);
+    await post({ target: { ...target, name: 'old' } }).expect(409);
+    commands.listSessions.mockResolvedValueOnce([source, { ...target, projectOwned: true }]);
+    await post({}).expect(409);
+    expect(transferWindow).not.toHaveBeenCalled();
+    await post({}).expect(200, { id: '@1' });
+    expect(transferWindow).toHaveBeenCalledWith('@1', source, target, '@3', true);
+    await post({}).expect(409);
+    expect((await post({}).expect(409)).body.code).toBe('TMUX_WINDOW_LINKED');
+    expect(workspace.requestReconcile).toHaveBeenCalledOnce();
+  });
+
   it('POST /windows/swap swaps two windows', async () => {
     const cmds = { ...baseCommands, swapWindows: vi.fn(async () => {}) };
     await auth(request(appWith(cmds)).post('/api/windows/swap')).send({ a: '@1', b: '@2' }).expect(200);

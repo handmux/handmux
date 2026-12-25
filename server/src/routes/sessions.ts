@@ -20,6 +20,7 @@ interface SessionCommands {
   killSession(sessionId: string, expected?: TmuxSession): Promise<unknown>;
   renameWindow(windowId: string, name: string): Promise<unknown>;
   swapWindows(firstWindowId: string, secondWindowId: string): Promise<unknown>;
+  transferWindow: typeof import('../tmux/commands.js').transferWindow;
   killWindow: typeof import('../tmux/commands.js').killWindow;
   splitPane(paneId: string, direction: 'h' | 'v', cwd: string): Promise<string>;
   windowPaneCount(paneId: string): Promise<number>;
@@ -50,6 +51,13 @@ const missingTmuxTarget = (error: unknown, kind: 'session' | 'window'): boolean 
   error instanceof Error && error.message.includes(`can't find ${kind}:`)
 );
 
+function writableSession(live: TmuxSession[], hint: TmuxSession | Record<string, unknown>) {
+  if (hint.projectOwned) return null;
+  return live.find(row => !row.projectOwned && row.id === hint.id && row.name === hint.name
+    && (hint.epoch === undefined || hint.epoch === row.epoch)
+    && (hint.logicalId == null || row.logicalId === hint.logicalId));
+}
+
 // Legacy pages submit only the id. Compare their display hint with a new
 // observation too. Never let the hint alone authorize a mutation.
 export async function tmuxSessionForWrite(
@@ -61,10 +69,8 @@ export async function tmuxSessionForWrite(
     : isRecord(expected) ? expected : null;
   if (!hint || hint.id !== id || hint.projectOwned || typeof hint.name !== 'string') return null;
   const live = await terminalBackends.tmuxSessions(released, true);
-  const target = live.find(row => row.id === id);
-  if (!target || target.projectOwned || target.name !== hint.name
-    || (hint.epoch !== undefined && hint.epoch !== target.epoch)
-    || (hint.logicalId != null && hint.logicalId !== target.logicalId)) return null;
+  const target = writableSession(live, hint);
+  if (!target) return null;
   return { target, live };
 }
 
@@ -236,6 +242,45 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
       } else await terminalBackends.renameRexWindow(id, name, res);
       return res.json({ id, name });
     } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
+  });
+
+  r.post('/windows/transfer', async (req: Request, res: Response, next: NextFunction) => {
+    const { source, target, window, before, last } = requestBody(req);
+    if (!isRecord(source) || !isRecord(target) || !isTerminalSessionId(source.id) || !isTerminalSessionId(target.id)
+      || typeof source.name !== 'string' || typeof target.name !== 'string' || source.id === target.id
+      || typeof last !== 'boolean' || !isTerminalWindowId(window) || (before !== undefined && !isTerminalWindowId(before))
+      || isWindowId(window) !== isSessionId(source.id) || isWindowId(window) !== isSessionId(target.id)
+      || (before !== undefined && isWindowId(window) !== isWindowId(before))) {
+      return res.status(400).json({ error: 'Invalid window transfer' });
+    }
+    const stale = () => res.status(409).json({ code: 'TMUX_TOPOLOGY_CHANGED',
+      error: 'Window or terminal changed. Refresh the list and confirm the move again.' });
+    try {
+      if (!isWindowId(window)) {
+        const fromLabel = source.displayName, toLabel = target.displayName;
+        if ((fromLabel !== undefined && typeof fromLabel !== 'string') || (toLabel !== undefined && typeof toLabel !== 'string')) {
+          return res.status(400).json({ error: 'Invalid Rex session label' });
+        }
+        const id = await terminalBackends.transferRexWindow(window,
+          { id: source.id, binding: source.name, label: fromLabel },
+          { id: target.id, binding: target.name, label: toLabel }, before, last, res);
+        return res.json({ id });
+      }
+      if (!source.epoch || !target.epoch) return stale();
+      const live = await terminalBackends.tmuxSessions(projectAgentLaunch?.releasedCarriers, true);
+      const from = writableSession(live, source);
+      const to = writableSession(live, target);
+      if (!from || !to) return stale();
+      const result = await commands.transferWindow(window, from, to, before, last);
+      if (result === 'linked') return res.status(409).json({ code: 'TMUX_WINDOW_LINKED',
+        error: 'This window is shared by multiple terminals. Manage it on the computer.' });
+      if (result !== 'moved') return stale();
+      notify('requestReconcile');
+      return res.json({ id: window });
+    } catch (error) {
+      if (missingTmuxTarget(error, 'session') || missingTmuxTarget(error, 'window')) return stale();
+      if (!replyTerminalError(res, error)) return next(error);
+    }
   });
 
   r.post('/windows/swap', async (req: Request, res: Response, next: NextFunction) => {

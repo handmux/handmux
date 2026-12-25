@@ -284,6 +284,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'session.destroy':
         case 'session.set_window_label':
         case 'session.new_window':
+        case 'session.transfer_window':
         case 'session.move_window':
         case 'session.close_window':
         case 'session.new_split':
@@ -1653,6 +1654,31 @@ describe('shared terminal routes', () => {
       { method: 'session.move_window', payload: { session_id: session, window_id: filesWindow, before_window_id: window } },
       { method: 'session.move_window', payload: { session_id: session, window_id: filesWindow, before_window_id: createdWindow } },
     ]);
+  });
+
+  it('moves a Rex window across sessions without changing its UUID and guards both addresses and the last window', async () => {
+    const { api, operations, setWindows } = await startRex({ management: true });
+    const source = { id: `rex:s:${instance}:${session.slice(8)}`, name: binding, displayName: 'shared', backend: 'rex' };
+    const { body } = await api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'other' }).expect(201);
+    const target = { id: body.id, name: body.binding, displayName: body.name, backend: body.backend };
+    const first = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const before = `rex:w:${instance}:${createdSession.slice(8)}:${createdWindow.slice(7)}`;
+    const input = { source, target, window: first, before, last: true };
+    const post = (changes: Record<string, unknown>) =>
+      api.post('/api/windows/transfer').set(auth).send({ ...input, ...changes });
+    await post({ target: { id: '$2', name: 'tmux' } }).expect(400);
+    await post({ target: { ...target, id: target.id.replace(instance, 'another') } }).expect(400);
+    await post({ before: first }).expect(400);
+    await post({}).expect(409);
+    setWindows([mixedWindows()[0]!]);
+    await post({ target: { ...target, name: binding } }).expect(400);
+    await post({ target: { ...target, displayName: 'renamed' } }).expect(409);
+    await post({ last: false }).expect(409);
+    expect(operations).toEqual([]);
+    await post({}).expect(200, { id: `rex:w:${instance}:${createdSession.slice(8)}:${window.slice(7)}` });
+    expect(operations).toEqual([{ method: 'session.transfer_window', payload: {
+      session_id: session, window_id: window, to_session_id: createdSession, before_window_id: createdWindow,
+    } }]);
   });
 
   it('never promotes a Rex window deletion and rechecks confirmed whole-session scope', async () => {

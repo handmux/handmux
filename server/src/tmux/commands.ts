@@ -558,6 +558,32 @@ function guardedSessionWrite(id: string, expected: TmuxSession, command: string,
   return run(['if-shell', '-F', '-t', `=${expected.name}:`, sessionWriteGuard(id, expected), command, 'display-message -p stale']);
 }
 
+// Quote each nested command argument once. if-shell parses it as tmux syntax,
+// including existing PC-created names that may contain quotes or separators.
+const tmuxCommand = (args: string[]) => args.map(word => "'" + word.replaceAll("'", `'"'"'`) + "'").join(' ');
+
+export async function transferWindow(id: string, source: TmuxSession, target: TmuxSession, before: string | undefined, last: boolean) {
+  if (!isWindowId(id) || (before !== undefined && !isWindowId(before)) || source.id === target.id) {
+    throw new Error('Invalid window transfer');
+  }
+  // Validate both exact session names and generations, the insertion point and
+  // the confirmed scope in the same tmux queue. Never use -k (replace).
+  const sourceGuard = [
+    sessionWriteGuard(source.id, source), `#{==:#{window_id},${id}}`, '#{==:#{window_linked},0}', '#{==:#{session_grouped},0}',
+    last ? '#{==:#{session_windows},1}' : '#{>:#{session_windows},1}',
+  ].reduce((a, b) => `#{&&:${a},${b}}`);
+  const anchor = before ?? '$';
+  const targetGuard = [
+    sessionWriteGuard(target.id, target), '#{==:#{session_grouped},0}',
+    before ? `#{==:#{window_id},${before}}` : '#{==:#{window_end_flag},1}',
+  ].reduce((a, b) => `#{&&:${a},${b}}`);
+  const move = tmuxCommand(['move-window', '-d', before ? '-b' : '-a', '-s', `${source.id}:${id}`, '-t', `${target.id}:${anchor}`]);
+  const guarded = tmuxCommand(['if-shell', '-F', '-t', `=${target.name}:${anchor}`, targetGuard, move, 'display-message -p stale']);
+  const result = await runTmux(['if-shell', '-F', '-t', `=${source.name}:${id}`, sourceGuard, guarded,
+    `display-message -p -t '${id}' '#{?window_linked,linked,stale}'`]);
+  return result.trim() === 'linked' ? 'linked' : result.trim() ? 'stale' : 'moved';
+}
+
 export async function killWindow(id: string, expected: TmuxSession, scope: 'session' | 'window') {
   if (!isWindowId(id) || (scope !== 'session' && scope !== 'window')) throw new Error('Invalid window target');
   // A missing @id can resolve to the active window. Verify the exact window too.
@@ -610,9 +636,8 @@ async function createLaunchPane(
   if (windowName && typeof target !== 'string') args.push('-n', windowName);
   if (cwd) args.push('-c', tmuxLiteral(cwd));
   args.push('-P', '-F', tmuxFormat(launchFields));
-  // if-shell parses its command as tmux syntax. Quote every word, including the external cwd.
   const output = typeof target === 'string' ? await run(args)
-    : await guardedSessionWrite(target.id, target, args.map(word => "'" + word.replaceAll("'", `'"'"'`) + "'").join(' '), run);
+    : await guardedSessionWrite(target.id, target, tmuxCommand(args), run);
   if (output.trim() === 'stale') throw new Error('Session target changed');
   const [pid, start, session, name, window, pane] = firstRow(parseTmuxRows(output, 6), 'created pane');
   if (!isSessionId(session) || !isWindowId(window) || !isPaneId(pane) || !pid || !start
