@@ -71,7 +71,8 @@ export function WorkspaceToolbar({ inbox, inboxState, inboxNavigation, settings,
   );
   return (<>
       <WorkspaceTopBar layout={layout} inbox={inboxControl} openUsage={() => setUsageOpen(true)}
-        ideas={layout.device === 'desktop' ? { count: ideaCount, disabled: rootView === 'project' ? !selectedProjectItem : !current, open: () => setIdeaOpen(true) } : null}
+        ideas={layout.device === 'desktop' && rootView === 'project' && selectedProjectItem?.kind === 'project'
+          ? { count: ideaCount, open: () => setIdeaOpen(true) } : null}
         browserStatus={browserStatus} activeTool={activeTool} onTool={kind => openTool(kind, true)}
         title={rootView === 'project' ? (
             <button type="button" className="session-name"

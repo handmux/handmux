@@ -102,6 +102,10 @@ async function check(engine, files) {
     for(const item of [a,b,a,b])latencies.push(await type(item,item===a?'a':'b'));
     assert.deepEqual(opens.sort(),['%1','%2']);
     await a.locator('.pane-draft-trigger').click();
+    assert.equal(await page.locator('.topbar [title="想法"]').count(),0);
+    const idea=a.locator('.pane-draft .dock-page.chat .quick-scroll > :first-child + .idea-entry');
+    await idea.click();
+    await page.locator('.idea-panel .cmd-close').click();
     const editor=a.locator('.pane-draft textarea.input-text');
     const draft=a.locator('.pane-draft');
     const initial=await draft.boundingBox();

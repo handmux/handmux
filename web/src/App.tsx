@@ -230,7 +230,7 @@ function AppContent() {
         openDrawer={layout.openDrawer} onAuthFail={authentication.onAuthFail} />
       <WindowIdeas {...{ windowIdeas, workspace, settings, surface, handles }} />
       {resources.directoryPicker()}
-      <IdeaEntry.Provider value={device !== 'desktop' && windowIdeas.ideaWin ? () => windowIdeas.setIdeaOpen(true) : null}>
+      <IdeaEntry.Provider value={windowIdeas.ideaWin ? () => windowIdeas.setIdeaOpen(true) : null}>
       <WorkspaceContent tiled={tiled}
         desktopContext={{ discovery, discoveryState, access, authentication, restartNotice, preferences, entryRequests,
           settings, handles, viewport, input, inboxState, terminalManagement, commandHistory, terminalInputQueue,

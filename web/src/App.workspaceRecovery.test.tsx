@@ -1559,7 +1559,7 @@ describe('App project guideline file viewer',()=>{
     await chooseIndependentSession();
     await flush();
     expect(within(requiredElement(document,'.topbar')).getAllByRole('button').slice(2).map(button => button.title))
-      .toEqual(tools);
+      .toEqual(tools.slice(1));
   });
   it.each(['minimize','Back'])('opens a project-root guideline without any terminal and returns by %s with draft and scroll intact',async mode=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
@@ -4959,6 +4959,16 @@ describe('App consumes conversation control commands', () => {
     expect(conversationApi.readAgentConversationPage).not.toHaveBeenCalled();
   });
 
+  it('opens shared window ideas next to Schedule on each desktop conversation', async () => {
+    const {container} = await openControls(false,'desktop');
+    expect(container.querySelector('.topbar [title="想法"]')).toBeNull();
+    const entries = container.querySelectorAll('.desktop-cell .cc-quick .scheduled-shortcut + .idea-entry');
+    expect(entries).toHaveLength(2);
+    fireEvent.pointerDown(entries[1]!, {button:0});
+    fireEvent.click(entries[1]!);
+    await flush();
+    expect(screen.getByRole('dialog',{name:'想法'})).toBeTruthy();
+  });
   it('keeps two desktop conversations independent when switching one cell to a terminal', async () => {
     await openControls(false,'desktop');
     const [a,b] = document.querySelectorAll<HTMLElement>('.desktop-cell');

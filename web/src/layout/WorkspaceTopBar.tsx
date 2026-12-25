@@ -11,7 +11,7 @@ interface Props {
     'device' | 'wide' | 'mode' | 'tools' | 'enter' | 'leave' | 'toggle' | 'drawerMenuRef' | 'drawerVisible' | 'openDrawer'>;
   title: ReactNode;
   inbox: ReactNode;
-  ideas: { count: number; disabled: boolean; open: () => void } | null;
+  ideas: { count: number; open: () => void } | null;
   openUsage: () => void;
   browserStatus: BrowserEntryKind | null;
   activeTool: WorkspaceTool | undefined;
@@ -50,7 +50,7 @@ export function WorkspaceTopBar({
         aria-label={t('drawer.title')} aria-expanded={drawerVisible} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>}
       <div className="topbar-title">{title}</div>
       {layout.device === 'desktop' && <div id="desktop-window-slot" />}
-      {ideas && <ToolbarButton label={t('app.ideas')} onClick={ideas.open} disabled={ideas.disabled}>
+      {ideas && <ToolbarButton label={t('app.ideas')} onClick={ideas.open}>
         <BulbIcon />
         {ideas.count > 0 && <span className="idea-badge">{ideas.count}</span>}
       </ToolbarButton>}
