@@ -1,7 +1,15 @@
-import { useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { sameOrder } from './desktopNavigationOrder.js';
 
-type Source = { group: string; id: string; order: string[] };
+import type { TmuxSession, TmuxWindow } from '../api.js';
+import { acceptsWindow, type WindowTransfer } from '../features/terminal/windowTransfer.js';
+
+interface WindowDrop {
+  session: TmuxSession;
+  window?: TmuxWindow;
+  expand?: () => void;
+}
+type Source = { group: string; id: string; order: string[]; entry: WindowDrop | undefined };
 const targetSelector = '.drawer-section-heading button,.session-section-title,.session-window-row[role=button]';
 
 function navigate(event: KeyboardEvent) {
@@ -40,30 +48,46 @@ function menu(event: MouseEvent) {
   button.click();
 }
 
-export function useDesktopNavigation(active: boolean) {
+export function useDesktopNavigation(active: boolean, transfer?: (move: WindowTransfer, last: boolean) => void) {
   const source = useRef<Source | null>(null);
   const actionPressed = useRef(false);
   const marker = useRef<HTMLElement | null>(null);
+  const expandTimer = useRef<ReturnType<typeof setTimeout>>();
   const clear = () => {
+    clearTimeout(expandTimer.current);
+    expandTimer.current = undefined;
     marker.current?.removeAttribute('data-insert');
     marker.current = null;
   };
   const finish = () => { source.current = null; clear(); };
-  const bind = (group: string, id: string, order: string[], move: (id: string, to: number) => void) => {
+  useEffect(() => finish, [active]);
+  const bind = (group: string, id: string, order: string[], move: ((id: string, to: number) => void) | undefined,
+    entry?: WindowDrop) => {
     if (!active) return {};
     const target = (event: DragEvent<HTMLElement>) => {
       const from = source.current;
-      if (!from || from.group !== group || from.id === id || !sameOrder(from.order, order)) return;
+      if (!from) return;
+      if (transfer && from.entry?.window && entry && acceptsWindow(from.entry.session, entry.session)) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const after = event.clientY >= rect.top + rect.height / 2;
+        const before = entry.window ? order[order.indexOf(id) + (after ? 1 : 0)] : undefined;
+        const request = {source:from.entry.session, window:from.entry.window, target:entry.session, before};
+        return {
+          edge: !entry.window ? 'append' : after ? 'after' : 'before',
+          commit: () => transfer(request, from.order.length === 1),
+        };
+      }
+      if (!move || from.group !== group || from.id === id || !sameOrder(from.order, order)) return;
       const rect = event.currentTarget.getBoundingClientRect();
       const after = event.clientY < rect.top + rect.height / 2 ? 0 : 1;
       const start = order.indexOf(from.id);
       const end = order.indexOf(id);
       const index = end + after - (start < end ? 1 : 0);
       if (start < 0 || end < 0 || start === index) return;
-      return {index, edge: after ? 'after' : 'before', source: from.id};
+      return {edge: after ? 'after' : 'before', commit: () => move(from.id, index)};
     };
     return {
-      draggable: true,
+      draggable: !!move || !!entry?.window,
       onPointerDownCapture(event: PointerEvent<HTMLElement>) {
         actionPressed.current = event.target instanceof Element && !!event.target.closest('.session-window-actions');
       },
@@ -71,19 +95,22 @@ export function useDesktopNavigation(active: boolean) {
         if (actionPressed.current || (event.target instanceof Element && event.target.closest('.session-window-actions'))) {
           event.preventDefault(); return;
         }
-        source.current = {group,id,order};
+        source.current = {group,id,order,entry};
         if (event.dataTransfer) {
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('application/x-handmux-navigation', 'move');
         }
       },
       onDragOver(event: DragEvent<HTMLElement>) {
-        clear();
         const drop = target(event);
-        if (!drop) return;
+        if (!drop) { clear(); return; }
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-        marker.current = event.currentTarget;
+        if (marker.current !== event.currentTarget) {
+          clear();
+          marker.current = event.currentTarget;
+          if (drop.edge === 'append' && entry?.expand) expandTimer.current = setTimeout(entry.expand, 500);
+        }
         event.currentTarget.dataset.insert = drop.edge;
       },
       onDragLeave(event: DragEvent<HTMLElement>) {
@@ -95,7 +122,7 @@ export function useDesktopNavigation(active: boolean) {
         finish();
         if (!drop) return;
         event.preventDefault();
-        move(drop.source, drop.index);
+        drop.commit();
       },
       onDragEnd: finish,
     };

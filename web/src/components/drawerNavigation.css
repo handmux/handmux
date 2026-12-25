@@ -77,3 +77,9 @@
 .app[data-device="desktop"] .project-add-all .sheet-action:nth-of-type(3) {
   margin-block-start: 5px; border-top: 1px solid #ffffff24;
 }
+
+#session-drawer[data-navigation="desktop"] .session-section-header[data-insert="append"] {
+  box-shadow: inset 0 0 0 1px var(--blue);
+  border-radius: 7px;
+}
+#session-drawer[data-navigation="desktop"] [data-insert="append"]::after { display: none; }

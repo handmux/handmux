@@ -1,4 +1,5 @@
 import { useNavigationDensity } from './desktopNavigationDensity.js';
+import { LastWindowConfirmation, type WindowTransfer } from '../features/terminal/windowTransfer.js';
 import { useDesktopNavigation } from './useDesktopNavigation.js';
 import { insertAt, siblingLabels } from './desktopNavigationOrder.js';
 import { useToast } from '../overlays/Toast.js';
@@ -186,6 +187,8 @@ interface DrawerProps {
   savedProject?:Project|null;
   open: boolean;
   desktopNavigation?: boolean;
+  onTransferWindow?: (source: TmuxSession, target: TmuxSession, window: WindowTransfer['window'], before: string | undefined, last: boolean) => Promise<boolean>;
+  transferredTo?: { name: string } | null;
   onReorderSession?: (visible: string[], name: string, destination: number) => void;
   onReorderWindow?: (session: TmuxSession, order: string[], id: string, destination: number) => void;
   desktopMode?: 'pinned' | 'peek' | 'closed' | undefined;
@@ -223,7 +226,7 @@ interface DrawerProps {
   reloadRequired?: boolean;
   onReloadApp?: () => void;
   onNewWindow?: (sessionName: string) => void;
-  onManageWindow?: (sessionName: string, window: TmuxWindow, session?: TmuxSession, windows?: TmuxWindow[]) => void;
+  onManageWindow?: (sessionName: string, window: TmuxWindow, session?: TmuxSession, windows?: TmuxWindow[], transferSessions?: TmuxSession[]) => void;
   onRenameSession?: (session: TmuxSession) => void;
   onDeleteSession?: (session: TmuxSession) => void;
   onMoveSession?: (sessionName: string, direction: 'up' | 'down', neighbor?: string) => void;
@@ -260,7 +263,7 @@ export interface DrawerSelection {
 }
 
 export default function Drawer({
-  desktopNavigation = false, onReorderSession, onReorderWindow, desktopMode, onDesktopPointerEnter, onDesktopPointerLeave,
+  desktopNavigation = false, onTransferWindow, transferredTo, onReorderSession, onReorderWindow, desktopMode, onDesktopPointerEnter, onDesktopPointerLeave,
   savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindows, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
@@ -269,7 +272,11 @@ export default function Drawer({
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
   onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onSelectProject,onAddProjectItem,onCreateProjectAgent,onCreateProjectTerminal,onAdoptProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
 }: DrawerProps) {
-  const navigation = useDesktopNavigation(desktopNavigation);
+  const [pendingTransfer, setPendingTransfer] = useState<WindowTransfer | null>(null);
+  const navigation = useDesktopNavigation(desktopNavigation && open, onTransferWindow && ((move, last) => {
+    if (last) setPendingTransfer(move);
+    else void onTransferWindow(move.source, move.target, move.window, move.before, false);
+  }));
   const density = useNavigationDensity();
   const [projectsExpanded, setProjectsExpanded] = useDrawerGroup('projects');
   const [sessionsExpanded, setSessionsExpanded] = useDrawerGroup('sessions');
@@ -483,7 +490,7 @@ export default function Drawer({
   const [topologyError, setTopologyError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [identitySourceRevision, setIdentitySourceRevision] = useState(0);
-  const topologyInFlightRef = useRef(new Map<string, { id: string; result: Promise<TmuxSessionTopology | undefined> }>());
+  const topologyInFlightRef = useRef(new Map<string, { id: string; version: number; result: Promise<TmuxSessionTopology | undefined> }>());
   const topologyCache = useRef<{
     ids: Record<string, string>; sessions: Record<string, TmuxSession>; sessionsAt: number;
     windows: Record<string, TmuxWindow[]>; fetchedAt: Record<string, number>; orderVersion: number;
@@ -494,6 +501,9 @@ export default function Drawer({
     return Boolean(id && id === topologyCache.current.ids[name]);
   };
   const [expandedPreferences, setExpandedPreferences] = useState<Record<string, boolean>>(() => readExpandedSessions(bound));
+  useLayoutEffect(() => {
+    if (transferredTo) setExpandedPreferences(current => ({ ...current, [transferredTo.name]: true }));
+  }, [transferredTo]);
   const expandedSessions = new Set(sessionsExpanded ? bound.filter((name) => expandedPreferences[name] !== false) : []);
   const [pendingWindow, setPendingWindow] = useState<{ sessionName: string; windowId: string } | null>(null);
   // Keep the identity shown when the menu opened through the confirmation tap.
@@ -518,7 +528,7 @@ export default function Drawer({
   // The pane picker and management dialogs are siblings of the drawer (some are portals).
   // Defer hover dismissal while a user moves off the list to interact with one.
   const desktop = desktopMode !== undefined;
-  const menuOpen = !!(openPaneWindow || menuSession || menuProjectId || renameTarget || addingProject || agentTarget);
+  const menuOpen = !!(pendingTransfer || openPaneWindow || menuSession || menuProjectId || renameTarget || addingProject || agentTarget);
   const leavePending = useRef(false);
   const leaveDesktopNavigation = (): void => {
     if (menuOpen) leavePending.current = true;
@@ -974,13 +984,15 @@ export default function Drawer({
 
   const requestSessionWindows = (names: string[], ids: Record<string, string>): Promise<(TmuxSessionTopology | undefined)[]> => {
     const pending = topologyInFlightRef.current;
-    const missing = names.filter(name => pending.get(name)?.id !== ids[name]);
+    // A read begun before a mutation must not supply the refreshed outline.
+    const missing = names.filter(name => pending.get(name)?.id !== ids[name]
+      || pending.get(name)?.version !== windowOrderVersion);
     if (missing.length) {
       const batch = getSessionTopology(missing.map(name => ids[name]!));
       for (const name of missing) {
         const id = ids[name]!;
         const result = batch.then(rows => rows.find(row => row.session.id === id && row.session.name === name));
-        pending.set(name, { id, result });
+        pending.set(name, { id, version: windowOrderVersion, result });
         const clear = (): void => {
           if (pending.get(name)?.result === result) pending.delete(name);
         };
@@ -1033,8 +1045,10 @@ export default function Drawer({
         const fetchedAt = { ...topologyCache.current.fetchedAt };
         const targets = expanded.filter((name) => {
           if (!ids[name]) return false;
+          // A transfer can expand the destination and change both lists in the same render.
+          if (orderChanged) return true;
           const sessionIdentityChanged = ids[name] !== cached.ids[name];
-          if (requested.size && !expansionChanged) return requested.has(name) || !beforeRead[name] || orderChanged || sessionIdentityChanged;
+          if (requested.size && !expansionChanged) return requested.has(name) || !beforeRead[name] || sessionIdentityChanged;
           if (expansionChanged) {
             // Toggling one Session must not refresh another already-visible
             // Session. A newly opened Session is the only active target; an
@@ -1042,7 +1056,7 @@ export default function Drawer({
             // recover without requiring a second toggle.
             return requested.has(name) || newlyExpanded.has(name) || !beforeRead[name] || sessionIdentityChanged;
           }
-          return !beforeRead[name] || now - (fetchedAt[name] || 0) >= DRAWER_FRESH_MS || orderChanged || sessionIdentityChanged;
+          return !beforeRead[name] || now - (fetchedAt[name] || 0) >= DRAWER_FRESH_MS || sessionIdentityChanged;
         });
         const rows = targets.length ? await requestSessionWindows(targets, ids) : [];
         if (!alive) return;
@@ -1381,6 +1395,7 @@ export default function Drawer({
             const windowIds = outline?.map(item => item.id) ?? [];
             const windowLabels = desktopNavigation && outline ? siblingLabels(outline, terminalWindowLabel) : undefined;
             const expanded = expandedSessions.has(name);
+            const transferSession = session && canManage && onTransferWindow && !session.projectOwned ? session : undefined;
             const sessionActions = <>
               {canManage && <button
                 type="button"
@@ -1403,7 +1418,11 @@ export default function Drawer({
             </>;
             return <section key={name} data-session-name={name}
               className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
-              <SectionHeader drag={onReorderSession ? navigation.bind('sessions', name, visibleBound, (id, destination) => onReorderSession(visibleBound, id, destination)) : {}} name={label} label={<TerminalSessionName session={identity} />}
+              <SectionHeader drag={navigation.bind('sessions', name, visibleBound,
+                onReorderSession && ((id, destination) => onReorderSession(visibleBound, id, destination)),
+                transferSession && {session:transferSession, ...(!expanded ? {expand:() => {
+                  setExpandedPreferences(current => ({...current, [name]:true}));
+                }} : {})})} name={label} label={<TerminalSessionName session={identity} />}
                 expanded={expanded} current={name === currentSessionName && (!expanded || !currentWindowKnown)}
                 onToggle={() => toggleSession(name)} icon={<><SessionIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
                 {sessionActions}
@@ -1434,9 +1453,10 @@ export default function Drawer({
                           data-session-name={name}
                           data-window-id={window.id}
                           title={windowLabel}
-                          {...(session && canManage && onReorderWindow ? navigation.bind(
+                          {...(session && canManage && (onReorderWindow || transferSession) ? navigation.bind(
                             JSON.stringify(['windows', session.id, session.name, session.epoch, session.logicalId]),
-                            window.id, windowIds, (id, destination) => onReorderWindow(session, windowIds, id, destination)) : {})}
+                            window.id, windowIds, onReorderWindow && ((id, destination) => onReorderWindow(session, windowIds, id, destination)),
+                            transferSession && { session:transferSession, window }) : {})}
                           role="button"
                           aria-label={windowLabel}
                           aria-current={windowIsCurrent ? 'page' : undefined}
@@ -1489,7 +1509,10 @@ export default function Drawer({
                             </button>}
                             {canManage && <button type="button" className="session-window-menu" aria-label={`${windowLabel} ${t('common.more')}`} onClick={(event) => {
                               event.stopPropagation();
-                              onManageWindow(name, window, session, sessionWindows[name] || []);
+                              if (onTransferWindow) {
+                                const sessions = visibleBound.flatMap(key => sessionDirectory[key] ?? []);
+                                onManageWindow(name, window, session, sessionWindows[name] || [], sessions);
+                              } else onManageWindow(name, window, session, sessionWindows[name] || []);
                             }}><MoreHorizontalIcon /></button>}
                           </span>
                         </div>
@@ -1558,6 +1581,12 @@ export default function Drawer({
           setRevealedProject(role.projectId); setAgentTarget(null);
         }}/>}
       <AddProjectSheet open={addingProject} projects={projects} boundIds={boundProjectIds} loading={catalogLoading} catalogError={projectError} onRetry={() => setProjectRetry(value => value + 1)} onBind={bindProject} onSubmit={addProject} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} />
+      {pendingTransfer && <LastWindowConfirmation move={pendingTransfer} onCancel={() => setPendingTransfer(null)}
+        onMove={() => {
+          const { source, target, window, before } = pendingTransfer;
+          setPendingTransfer(null);
+          void onTransferWindow?.(source, target, window, before, true);
+        }} />}
       {paneMenuWindow && paneMenuPosition && paneMenuSessionName && <OverlayPortal>
         <div
           ref={paneMenuRef}

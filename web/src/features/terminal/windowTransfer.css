@@ -1,0 +1,19 @@
+.window-transfer-confirm.settings-confirm-backdrop { z-index: var(--z-overlay-confirm); }
+.window-transfer-confirm .settings-confirm { max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; }
+.window-transfer-confirm .settings-confirm-actions button { cursor: pointer; }
+.window-transfer-confirm .settings-confirm-actions button:last-child { color: #70b5ff; font-weight: 600; }
+.window-transfer-open { display: inline-flex; align-items: center; gap: 6px; }
+.window-transfer-open svg { width: 15px; height: 15px; }
+.window-transfer-layer { position: fixed; inset: 0; z-index: var(--z-overlay-dialog); }
+.window-transfer-submenu {
+  position: absolute; width: min(252px, calc(100vw - 16px)); max-height: calc(100dvh - 16px);
+  padding: 5px; overflow-y: auto; overscroll-behavior: contain; background: #232427;
+  border: 1px solid #ffffff1f; border-radius: 12px; box-shadow: 0 12px 38px #0006;
+}
+.sheet-action.window-transfer-target { justify-content: space-between; text-align: left; }
+.window-transfer-target span { min-width: 0; overflow-wrap: anywhere; }
+.window-transfer-target small { color: #b6bbc5; font-variant-numeric: tabular-nums; }
+.window-transfer-submenu .window-transfer-target {
+  padding: 6px 10px; min-height: 36px; font-size: 14px; cursor: pointer; background: transparent; border: none;
+}
+.window-transfer-submenu .window-transfer-target:is(:hover,:focus-visible) { background: #ffffff13; }

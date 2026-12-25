@@ -9,14 +9,15 @@ import { isRexPaneAddress, isRexWindowAddress, terminalPaneLabel } from '../../t
 import { moveTarget } from '../../windowOrder.js';
 import type { CurrentWorkspace } from '../../workspace/types.js';
 import type { ManagementState } from './useManagementState.js';
-import type { useWindowManagement } from './useWindowManagement.js';
+import type { useTerminalManagement } from './useTerminalManagement.js';
+import { useTransferMenu } from './useTransferMenu.js';
 import type { usePaneManagement } from './usePaneManagement.js';
 import type { useGridResize } from './useGridResize.js';
 
 interface Props {
   current: CurrentWorkspace | null;
   management: ManagementState;
-  windows: ReturnType<typeof useWindowManagement>;
+  windows: ReturnType<typeof useTerminalManagement>['windowManagement'];
   panes: ReturnType<typeof usePaneManagement>;
   resize: ReturnType<typeof useGridResize>;
   setRenameTarget: (target: { kind: 'window'; id: string; name: string; sessionId?: string; sessionName?: string }) => void;
@@ -26,7 +27,7 @@ export function ManagementSheets({
   current, setRenameTarget,
   management: { manageWindow, setManageWindow, managePane, closePaneManagement, managedPaneWidth, managedPaneHeight,
     paneLayoutRestoreReady, paneResizePending, rexPaneResizeRef, paneSplitError },
-  windows: { deleteManagedWindow, moveManagedWindow },
+  windows,
   panes: { splitWindowAction, splitPaneAction, closeManagedPane, manageSplit },
   resize: { windowSizeControls, resizeManagedRexGrid, resizeManagedPaneDimension, restoreManagedPaneLayout },
 }: Props) {
@@ -73,16 +74,19 @@ export function ManagementSheets({
       owners: new Intl.ListFormat(getLangCode()).format(
         Array.from(rexSizeOwners, name => name ?? t('resize.rexSizeClient'))),
     }) : null;
+  const { deleteManagedWindow, moveManagedWindow } = windows;
+  const transfer = useTransferMenu(manageWindow, windows, () => setManageWindow(null));
   const managedWindowList = manageWindow?.manageSessionWindows ?? current?.windows ?? [];
   const managedWindowIsLast = managedWindowList.length <= 1;
 
   return <>
     <ActionSheet
       open={!!manageWindow}
-      title={t('app.manageWindow')}
-      subtitle={manageWindow ? windowManageSubtitle(manageWindow) + (isRexWindowAddress(manageWindow.id) ? '' : ` · ${manageWindow.id}`) : ''}
+      title={transfer.mobile?.title ?? t('app.manageWindow')}
+      {...(transfer.mobile && { onBack:transfer.mobile.back })}
+      subtitle={!transfer.mobile && manageWindow ? windowManageSubtitle(manageWindow) + (isRexWindowAddress(manageWindow.id) ? '' : ` · ${manageWindow.id}`) : ''}
       onClose={() => setManageWindow(null)}
-      actions={manageWindow ? [
+      actions={!transfer.mobile && manageWindow ? [
         // A single-pane window has nothing to reorder-within, but IS splittable — offer it here so a
         // lone pane can be split from the window-level menu (the per-pane menu only appears once there's
         // a map to long-press). Shown for ANY single-pane window, current or not (split switches to it).
@@ -101,16 +105,17 @@ export function ManagementSheets({
         // NOT close the sheet — moveManagedWindow keeps it open for the next nudge.
         ...(managedWindowList.length > 1 ? [[
           {
-            key: 'move-left', icon: <ArrowUpIcon />, label: t('app.moveLeft'),
+            key: 'move-left', icon: <ArrowUpIcon />, label: t('app.windowUp'),
             disabled: !moveTarget(managedWindowList, manageWindow.id, 'left'),
             onClick: () => moveManagedWindow('left'),
           },
           {
-            key: 'move-right', icon: <span className="drawer-order-icon-down"><ArrowUpIcon /></span>, label: t('app.moveRight'),
+            key: 'move-right', icon: <span className="drawer-order-icon-down"><ArrowUpIcon /></span>, label: t('app.windowDown'),
             disabled: !moveTarget(managedWindowList, manageWindow.id, 'right'),
             onClick: () => moveManagedWindow('right'),
           },
         ]] : []),
+        ...transfer.actions,
         {
           key: 'rename', icon: <PencilIcon />, label: t('common.rename'),
           onClick: () => {
@@ -136,9 +141,12 @@ export function ManagementSheets({
         },
       ] : []}
     >
-      {windowSizeControls(manageWindow)}
-      {manageWindow?.manageError && <p className="sheet-error" role="alert">{manageWindow.manageError}</p>}
+      {transfer.mobile ? transfer.mobile.list : <>
+        {windowSizeControls(manageWindow)}
+        {manageWindow?.manageError && <p className="sheet-error" role="alert">{manageWindow.manageError}</p>}
+      </>}
     </ActionSheet>
+    {transfer.overlays}
     <ActionSheet
       open={!!managePane}
       title={t('pane.manageTitle')}

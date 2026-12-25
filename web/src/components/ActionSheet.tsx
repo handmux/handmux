@@ -2,7 +2,7 @@ import { useMenuPanel } from '../overlays/desktopMenu.js';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
-import { XIcon } from './icons.jsx';
+import { ChevronRightIcon, XIcon } from './icons.jsx';
 
 export interface ActionSheetAction {
   key: string;
@@ -12,6 +12,7 @@ export interface ActionSheetAction {
   confirm?: boolean;
   confirmLabel?: ReactNode;
   disabled?: boolean;
+  submenuOpen?: boolean;
   onClick?: () => void | Promise<void>;
 }
 
@@ -23,6 +24,7 @@ export interface ActionSheetProps {
   subtitle?: string;
   actions?: readonly ActionSheetItem[];
   onClose: () => void;
+  onBack?: () => void;
   children?: ReactNode;
   className?: string;
 }
@@ -40,6 +42,7 @@ export default function ActionSheet({
   subtitle = '',
   actions = [],
   onClose,
+  onBack,
   children = null,
   className = '',
 }: ActionSheetProps) {
@@ -62,6 +65,14 @@ export default function ActionSheet({
       key={action.key}
       className={`sheet-action ${action.danger ? 'danger' : ''} ${armed === action.key ? 'armed' : ''}`}
       disabled={action.disabled}
+      aria-haspopup={action.submenuOpen === undefined ? undefined : 'dialog'}
+      aria-expanded={action.submenuOpen}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowRight' || action.submenuOpen !== false) return;
+        event.preventDefault();
+        event.stopPropagation();
+        pick(action);
+      }}
       onClick={() => pick(action)}
     >
       {action.icon && armed !== action.key && <span className="sheet-action-icon" aria-hidden="true">{action.icon}</span>}
@@ -84,7 +95,9 @@ export default function ActionSheet({
       }} className={`settings-card bind-session-sheet action-sheet${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
         <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
-          <span className="bind-sheet-back is-hidden" aria-hidden="true" />
+          {onBack
+            ? <button type="button" className="bind-sheet-back" onClick={onBack} aria-label={t('common.back')}><ChevronRightIcon /></button>
+            : <span className="bind-sheet-back is-hidden" aria-hidden="true" />}
           <span className="settings-heading">
             <span className="settings-title">{title}</span>
             {subtitle && <span className="settings-subtitle">{subtitle}</span>}

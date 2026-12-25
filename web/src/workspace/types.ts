@@ -37,6 +37,7 @@ export interface HostWindow extends WorkspaceWindow {
   paneList?: HostPane[];
   manageSession?: HostSession;
   manageSessionWindows?: HostWindow[];
+  transferSessions?: HostSession[];
   manageError?: string;
   managementOwner?: symbol;
   projectSizeOwner?: { menu: symbol; epoch: number };

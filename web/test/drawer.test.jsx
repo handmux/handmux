@@ -1873,3 +1873,62 @@ it('pins the original session throughout deletion confirmation', async () => {
   await act(async () => container.querySelector('.sheet-action.armed').click());
   expect(onDeleteSession).toHaveBeenCalledWith(original);
 });
+
+describe('moving a complete window to another independent session', () => {
+  const source = {id:'$1',name:'main',epoch:'host'};
+  const target = {id:'$2',name:'server',epoch:'host'};
+  const moving = shellWindow('@1','editor');
+  const header = () => container.querySelector('[data-session-name="server"] .session-section-header');
+  const row = id => container.querySelector('[data-window-id="'+id+'"]');
+  const setup = async (last,expand = true) => {
+    localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({ main: true, server: expand }));
+    getSessions.mockResolvedValue([source,target]);
+    persistentTopology([{session:source,windows:last?[moving]:[moving,shellWindow('@2','shell')]},
+      {session:target,windows:[shellWindow('@3','run'),shellWindow('@4','review')]}]);
+    const onTransferWindow = vi.fn(async()=>true);
+    await render({desktopNavigation:true,onTransferWindow,onReorderWindow:vi.fn(),onReorderSession:vi.fn()});
+    return onTransferWindow;
+  };
+  it('marks a destination edge and inserts without a confirmation',async()=>{
+    const move = await setup(false);
+    const before = row('@4');
+    before.getBoundingClientRect = () => ({top:20,height:30});
+    fireEvent.dragStart(row('@1'));
+    const over = new MouseEvent('dragover',{bubbles:true,clientY:24,cancelable:true});
+    fireEvent(before,over);
+    expect(before.dataset.insert).toBe('before');
+    fireEvent(before,new MouseEvent('drop',{bubbles:true,clientY:24,cancelable:true}));
+    expect(move).toHaveBeenCalledWith(source,target,moving,'@4',false);
+    expect(before.dataset.insert).toBeUndefined();
+  });
+  it('replaces pre-move reads and refreshes both lists when expanding the destination',async()=>{
+    const onTransferWindow = await setup(false,false);
+    let finish;
+    getSessionTopology.mockReturnValueOnce(new Promise(resolve=>{ finish=resolve; }));
+    const props = {desktopNavigation:true,onTransferWindow,onReorderWindow:vi.fn(),onReorderSession:vi.fn()};
+    await render({...props,windowOrderVersion:1});
+    persistentTopology([{session:source,windows:[shellWindow('@2','shell')]},{session:target,windows:[moving]}]);
+    await render({...props,windowOrderVersion:2,transferredTo:{name:'server'}});
+    await act(async()=>finish([{session:source,windows:[moving,shellWindow('@2','shell')]}]));
+    expect(container.querySelectorAll('[data-window-id="@1"]')).toHaveLength(1);
+    expect(row('@1').dataset.sessionName).toBe('server');
+  });
+  it('opens a collapsed destination and requires explicit consent before moving the last window',async()=>{
+    const move = await setup(true,false);
+    fireEvent.dragStart(row('@1'));
+    fireEvent.dragOver(header());
+    await act(async()=>{ await new Promise(resolve=>setTimeout(resolve,540)); });
+    expect(row('@3')).not.toBeNull();
+    fireEvent.drop(header());
+    expect(move).not.toHaveBeenCalled();
+    const cancel = document.querySelector('.window-transfer-confirm button');
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.dragStart(row('@1'));
+    fireEvent.drop(header());
+    fireEvent.click(document.querySelector('.window-transfer-confirm button:last-child'));
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(move).toHaveBeenCalledWith(source,target,moving,undefined,true);
+  });
+});
