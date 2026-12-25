@@ -20,9 +20,9 @@ const actions = {
   openPaneManagement:vi.fn(), refreshPaneMap:vi.fn(), manageSplit:vi.fn(),
 };
 
-function Cell({id='A', manage=true, ...status}:Partial<TerminalOverlaysProps> & {id?:string;manage?:boolean}) {
+function Cell({id='A', manage=true, solo=false, ...status}:Partial<TerminalOverlaysProps> & {id?:string;manage?:boolean;solo?:boolean}) {
   const tools = usePaneTools({id,label:id,canChange:true,chat:false,change:vi.fn(),
-    actions:manage ? actions : undefined,maximize:vi.fn()});
+    actions:manage ? actions : undefined,maximize:solo ? undefined : vi.fn()});
   return <section onContextMenu={tools.onContextMenu}>
     <PaneStatusHost.Provider value={tools.statusHost}><TerminalOverlays {...props} {...status}/></PaneStatusHost.Provider>
     {tools.toolbar}
@@ -49,14 +49,24 @@ describe('desktop pane toolbar', () => {
     expect(bar.getByText('Selection')).toBeTruthy();
     expect(view.queryByText('History')).toBeNull();
   });
+  it('keeps both split actions available on a single terminal', () => {
+    const view = render(<Cell solo/>);
+    fireEvent.click(view.getByRole('button',{name:'管理分屏'}));
+    const menu = within(view.getByRole('dialog',{name:'A'}));
+    expect(menu.getAllByRole('button').map(button=>button.textContent)).toEqual(['左右分屏','上下分屏']);
+  });
   it('splits only the clicked pane without opening the map, and respects permissions', () => {
     const view = render(<><Cell manage={false}/><Cell id="B"/></>);
     const a = within(view.getByRole('group',{name:'A'}));
     const b = within(view.getByRole('group',{name:'B'}));
     expect(a.queryByRole('button',{name:'左右分屏'})).toBeNull();
     expect(a.queryByRole('button',{name:'管理分屏'})).toBeNull();
-    fireEvent.click(b.getByRole('button',{name:'左右分屏'}));
-    fireEvent.click(b.getByRole('button',{name:'上下分屏'}));
+    const more = b.getByRole('button',{name:'管理分屏'});
+    for (const name of ['左右分屏','上下分屏']) {
+      expect(view.queryByRole('button',{name})).toBeNull();
+      fireEvent.click(more);
+      fireEvent.click(within(view.getByRole('dialog',{name:'B'})).getByRole('button',{name}));
+    }
     expect(actions.splitPaneAction.mock.calls).toEqual([['B','h',false],['B','v',false]]);
     expect(view.queryByRole('dialog')).toBeNull();
   });

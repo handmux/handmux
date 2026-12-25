@@ -30,7 +30,7 @@ function MaximizeIcon({restore}: {restore: boolean}) {
 
 export function usePaneTools({id,label,chat,canChange,change,actions,maximized=false,maximize}: Props) {
   const [statusHost,setStatusHost] = useState<HTMLDivElement | null>(null);
-  const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string;showSplit:boolean;showMax:boolean} | null>(null);
+  const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string;showMax:boolean} | null>(null);
   const [expand,restore,warning] = words[getLangCode()];
   const maxLabel = maximized ? restore : expand;
   const dialogRef = useRef<HTMLElement>(null);
@@ -46,7 +46,7 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
       || window.getSelection()?.toString()) return;
     event.preventDefault();
     event.stopPropagation();
-    setMenu({id,x:event.clientX,y:event.clientY,showSplit:true,showMax:true});
+    setMenu({id,x:event.clientX,y:event.clientY,showMax:true});
   };
   const terminalLabel = t('settings.group_terminal');
   const chatLabel = t('settings.group_chat');
@@ -64,19 +64,13 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
         </svg>
       </button>
     </span>}
-    {actions && <>
-      <button type="button" className="pane-split" title={t('pane.splitH')} aria-label={t('pane.splitH')}
-        onClick={() => void actions.splitPaneAction(id,'h',false)}><SplitHIcon/></button>
-      <button type="button" className="pane-split" title={t('pane.splitV')} aria-label={t('pane.splitV')}
-        onClick={() => void actions.splitPaneAction(id,'v',false)}><SplitVIcon/></button>
-    </>}
     {maximize && <button type="button" className="pane-max" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
       <MaximizeIcon restore={maximized}/></button>}
     {actions && <button type="button" className="pane-more" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}
       aria-expanded={open} onClick={e => {
         const rect = e.currentTarget.getBoundingClientRect();
         const hidden = (selector:string) => !e.currentTarget.parentElement?.querySelector(selector)?.getClientRects().length;
-        setMenu({id,x:rect.right - 196,y:rect.bottom+4,showSplit:hidden('.pane-split'),showMax:hidden('.pane-max')});
+        setMenu({id,x:rect.right - 196,y:rect.bottom+4,showMax:hidden('.pane-max')});
       }}><MoreHorizontalIcon/></button>}
     {actions && open && menu && <OverlayPortal>
       <div className={menu.confirm ? 'auth-logout-backdrop' : 'pane-menu-backdrop'} role="presentation"
@@ -92,13 +86,11 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
               <button type="button" onClick={() => {dismiss(); void actions.closeManagedPane(id);}}>{t('pane.close')}</button>
             </div>
           </> : <>
-            {menu.showSplit && <>
             <button type="button" ref={cancel} onClick={() => {dismiss();void actions.splitPaneAction(id,'h',false);}}><SplitHIcon/>{t('pane.splitH')}</button>
             <button type="button" onClick={() => {dismiss();void actions.splitPaneAction(id,'v',false);}}><SplitVIcon/>{t('pane.splitV')}</button>
-            </>}
             {maximize && <>
-              {menu.showMax && <button type="button" ref={menu.showSplit ? undefined : cancel} onClick={() => {dismiss();maximize();}}><MaximizeIcon restore={maximized}/>{maxLabel}</button>}
-              <button type="button" className="danger" ref={menu.showSplit || menu.showMax ? undefined : cancel} onClick={() => {setMenu({...menu,confirm:true});requestAnimationFrame(() => cancel.current?.focus());}}><XIcon/>{t('pane.close')}</button>
+              {menu.showMax && <button type="button" onClick={() => {dismiss();maximize();}}><MaximizeIcon restore={maximized}/>{maxLabel}</button>}
+              <button type="button" className="danger" onClick={() => {setMenu({...menu,confirm:true});requestAnimationFrame(() => cancel.current?.focus());}}><XIcon/>{t('pane.close')}</button>
             </>}
           </>}
         </section>

@@ -185,6 +185,16 @@ async function check(engine, files) {
     const mixed=await paint(['%2'],'mixed');
     assert.deepEqual([...connections.keys()],['%2']);
     assert.deepEqual(writes,[['%1','61'],['%2','62'],['%1','61'],['%2','62'],['%2','63']].map(([pane,hex])=>({path:'/api/input',pane,hex})));
+    for (const width of [780,1820]) {
+      await page.setViewportSize({width,height:740});
+      assert.equal(await b.locator('.pane-tools .pane-split').count(),0);
+      await b.locator('.pane-more').click();
+      for (const name of ['左右分屏','上下分屏']) {
+        assert.ok(await page.locator('.pane-menu').getByRole('button',{name}).isVisible());
+      }
+      await page.keyboard.press('Escape');
+      await page.locator('.pane-menu').waitFor({state:'hidden'});
+    }
     const picker=page.locator('.window-picker-trigger');
     await picker.hover();
     await page.waitForTimeout(300);
