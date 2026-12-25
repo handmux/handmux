@@ -9,7 +9,7 @@ import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnaps
 import type { ScheduledMessagesSnapshotController } from '../hooks/useScheduledMessagesSnapshot.js';
 import { useHistoryLayer } from '../hooks/useBackButton.js';
 import { StandardToolPanel, StandardToolLayer } from './StandardToolPanel.js';
-import { ClockIcon, MoreHorizontalIcon, ChevronRightIcon, PlusIcon } from './icons.jsx';
+import { ScheduledSendIcon, MoreHorizontalIcon, ChevronRightIcon, PlusIcon } from './icons.jsx';
 import ActionSheet from './ActionSheet.js';
 import Dropdown from './Dropdown.js';
 import { getLangCode, t } from '../i18n';
@@ -617,7 +617,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   return <>
     <div className="tool-sheet-backdrop" onClick={close} />
     <StandardToolPanel kind="scheduled" label={t('scheduled.title')} title={title} onClose={close}
-      leading={page === 'list' ? <span className="tool-sheet-ic"><ClockIcon /></span>
+      leading={page === 'list' ? <span className="tool-sheet-ic"><ScheduledSendIcon /></span>
         : <button type="button" className="scheduled-back" aria-label={t('scheduled.back')} onClick={back}><ChevronRightIcon /></button>}
       actions={<>
         {page === 'list' && <button type="button" className="scheduled-head-action" aria-label={t('scheduled.add')} disabled={saving || !run || !snapshot} onClick={() => edit()}><PlusIcon /></button>}

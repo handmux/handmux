@@ -49,7 +49,8 @@ it('keeps the shortcut visible from conversation loading through capability and 
   expect(shortcut()).toBe(button);
   expect(button.querySelector('.scheduled-shortcut-count')?.textContent).toBe('1');
   fireEvent.click(button);
-  expect(await screen.findByRole('dialog', { name: t('scheduled.title') })).toBeTruthy();
+  const sheet = await screen.findByRole('dialog', { name: t('scheduled.title') });
+  expect(button.querySelector('svg')?.isEqualNode(sheet.querySelector('.tool-sheet-ic svg'))).toBe(true);
 });
 it('starts neutral without invented counts and refreshes active and exception states while closed, excluding paused tasks', async () => {
   vi.useFakeTimers();
@@ -62,7 +63,7 @@ it('starts neutral without invented counts and refreshes active and exception st
   });
   render(<Composer />);
   expect(shortcut().classList.contains('scheduled-shortcut-neutral')).toBe(true);
-  expect(shortcut().querySelector('svg circle')).toBeTruthy();
+  expect(shortcut().querySelector('svg')).toBeTruthy();
   expect(shortcut().querySelector('.scheduled-shortcut-count')).toBeNull();
   await act(async () => { resolve({ ...empty, tasks: [task, { ...task, id: 'paused', enabled: false }, { ...task, id: 'ended', state: 'ended' }] }); });
   expect(shortcut().classList.contains('scheduled-shortcut-active')).toBe(true);
@@ -146,14 +147,14 @@ it('serializes an explicit refresh after an in-flight snapshot so stale pre-muta
   expect(result.current.snapshot?.tasks).toHaveLength(1);
 });
 
-it('scrolls the clock and spark pen with replies', async () => {
+it('scrolls the scheduled send icon and spark pen with replies', async () => {
   vi.mocked(scheduledRequest).mockResolvedValue(empty);
   const open = vi.fn();
   const { container } = render(<IdeaEntry.Provider value={open}><Composer /></IdeaEntry.Provider>);
   await act(async () => {});
   const ideas = screen.getByRole('button', {name:t('app.ideas')});
   expect(shortcut().nextElementSibling).toBe(ideas);
-  expect(shortcut().querySelector('svg circle')).toBeTruthy();
+  expect(shortcut().querySelectorAll('svg path')).toHaveLength(2);
   expect(ideas.querySelector('svg path')).toBeTruthy();
   for (const button of [ideas, shortcut()]) {
     expect(button.textContent).toBe('');
