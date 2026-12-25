@@ -55,9 +55,9 @@ export default function IdeaPanel({
   };
 
   // Grow the compose box to fit content (CSS max-height caps it, then it scrolls) — so multi-line
-  // ideas show as you type/dictate. +2 for the border under box-sizing: border-box.
+  // ideas show as you type/dictate. The surrounding input-wrap owns the border.
   const autoGrow = (element: HTMLTextAreaElement | null): void => {
-    if (element) { element.style.height = 'auto'; element.style.height = `${element.scrollHeight + 2}px`; }
+    if (element) { element.style.height = 'auto'; element.style.height = `${element.scrollHeight}px`; }
   };
 
   // (Re)load this window's ideas each time the sheet opens or the window changes; reset the compose box.
@@ -189,23 +189,25 @@ export default function IdeaPanel({
         </div>
 
         {voice.error && <div className="voice-error voice-error-idea" role="alert">{voice.error}</div>}
-        <div className={`idea-compose${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}>
-          <textarea
-            ref={inputRef}
-            className="idea-input"
-            rows={1}
-            placeholder={editing ? t('idea.editPlaceholder') : t('idea.addPlaceholder')}
-            value={value}
-            readOnly={recording}
-            onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setValue(event.target.value)}
-          />
-          {editing && <button className="idea-cancel" onClick={cancelEdit}>{t('common.cancel')}</button>}
-          {micAvailable && <MicButton active={capturing} recognizing={recognizing}
-            waveform level={voice.level}
-            disabled={voice.state === 'requesting'} onToggle={toggleMic} />}
-          <button className="idea-act" onClick={submit} disabled={!value.trim()} aria-label={editing ? t('common.save') : t('idea.add')}>
-            {editing ? <CheckIcon /> : <PlusIcon />}
-          </button>
+        <div className="idea-compose">
+          <div className={`input-wrap${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}>
+            <textarea
+              ref={inputRef}
+              className="input-text idea-input"
+              rows={1}
+              placeholder={editing ? t('idea.editPlaceholder') : t('idea.addPlaceholder')}
+              value={value}
+              readOnly={recording}
+              onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setValue(event.target.value)}
+            />
+            {editing && <button className="idea-cancel" onClick={cancelEdit}>{t('common.cancel')}</button>}
+            {micAvailable && <MicButton active={capturing} recognizing={recognizing}
+              waveform level={voice.level}
+              disabled={voice.state === 'requesting'} onToggle={toggleMic} />}
+            <button className="idea-act" onClick={submit} disabled={!value.trim()} aria-label={editing ? t('common.save') : t('idea.add')}>
+              {editing ? <CheckIcon /> : <PlusIcon />}
+            </button>
+          </div>
         </div>
 
         <div className="idea-list">

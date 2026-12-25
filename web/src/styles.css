@@ -1798,7 +1798,7 @@ div.workspace-restore-errors { padding-left: 10px; }
 .dock-input-row { display: flex; gap: 6px; align-items: stretch; }
 /* 圆角药丸框即此 flex 行:＋(左)· textarea(中,flex:1 占满)· ▤/麦克风/发送(右),全是 flex 兄弟、
    互不重叠——按钮不再绝对定位盖在文字框上,所以在框里选词/移光标碰不到按键,键盘不会被误收。
-   align-items: flex-end 让按钮在多行时跟到底部(同 .idea-compose 的做法)。position:relative 仅为锚定离屏 file 输入。 */
+   align-items: flex-end 让按钮在多行时跟到底部。position:relative 仅为锚定离屏 file 输入。 */
 /* 悬浮药丸:大圆角(单行是药丸、多行圆润长框)、细边、微阴影浮起、聚焦时品牌绿描边。按钮是它的
    flex 兄弟贴底(flex-end),多行时跟到底部。 */
 .input-wrap { position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 4px;
@@ -1986,6 +1986,7 @@ div.workspace-restore-errors { padding-left: 10px; }
   border-top-color: #fff; border-radius: 50%; animation: input-mic-spin .75s linear infinite; }
 @keyframes input-mic-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
+  .input-wrap.recording { animation: none; }
   .input-mic-wave > span { transition: none; }
   .input-mic-spinner { animation: none; }
 }
@@ -2181,19 +2182,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
   display: flex; flex-direction: column;
   background: #232427; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
 }
-.idea-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #33353a; }
-.idea-input {
-  flex: 1; min-width: 0; resize: none; max-height: 96px; padding: 8px 10px;
-  border: 1px solid #3a3c42; border-radius: 8px; background: #1b1c1f; color: #e6e6e6;
-  font: 14px/1.4 -apple-system, system-ui, sans-serif;
-}
-.idea-input:focus { outline: none; border-color: var(--blue); }
-.idea-compose.recording .idea-input { border-color: var(--green); }
-.idea-compose.recognizing .idea-input { border-color: var(--blue); }
-/* Mic + add form one round-button cluster at the box's bottom-right. The shared MicButton is
-   absolute-anchored for the dock; here it's a normal flex item, same 34px circle as the add ＋. */
-.idea-compose .input-mic { position: static; right: auto; bottom: auto; flex: none; }
-.idea-act { flex: none; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center;
+.idea-compose { padding: 10px 14px; border-bottom: 1px solid #33353a; }
+.idea-compose .input-wrap { margin-top: 0; }
+.idea-input { max-height: 96px; }
+.idea-act { margin-bottom: 2px; flex: none; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center;
   border: none; border-radius: 50%; background: var(--blue); color: #fff; padding: 0; touch-action: manipulation; }
 .idea-act:disabled { background: rgba(0,0,0,.25); color: #b6c0cc; opacity: .55; }
 .idea-act svg { width: 20px; height: 20px; display: block; }
