@@ -2213,17 +2213,20 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .idea-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .idea-head-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ct-muted); background: var(--ct-chip); border-radius: 9px; padding: 2px 7px; }
 .idea-compose { display: flex; align-items: flex-end; gap: 6px; padding: 10px 12px; border-bottom: .5px solid var(--ct-line); }
+.idea-compose .input-wrap { margin: 0; padding: 1px 2px 1px 5px; gap: 0; border-width: 1px; }
+@media (prefers-reduced-motion: reduce) { .idea-compose .input-wrap.recording { animation: none; } }
 .idea-input {
   flex: 1; min-width: 0; resize: none; min-height: 44px; max-height: 96px; padding: 8px 10px;
-  border: 1px solid var(--ct-line); border-radius: 10px; background: var(--ct-chip-2); color: var(--ct-ink);
+  border: 0; background: transparent; color: var(--ct-ink);
   font: 16px/1.4 -apple-system, system-ui, sans-serif;
 }
 .idea-input::placeholder { color: var(--ct-muted); }
-.idea-input:focus { outline: none; border-color: var(--blue); }
-.idea-compose.recording .idea-input { border-color: var(--green); }
-.idea-compose.recognizing .idea-input { border-color: var(--blue); }
-.idea-compose .input-mic { position: static; flex: none; width: 44px; height: 44px; }
-.idea-act { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+.idea-input:focus { outline: none; }
+/* Match the dock's 34px circles while keeping separate 44px hit targets. */
+.idea-compose .input-wrap > :is(.input-mic, .idea-act) {
+  width: 44px; height: 44px; margin: 0; border: 5px solid transparent; background-clip: padding-box;
+}
+.idea-act { flex: none; display: inline-flex; align-items: center; justify-content: center;
   border: none; border-radius: 50%; background: var(--blue); color: #fff; padding: 0; }
 .idea-act:disabled { background: var(--ct-chip); color: var(--ct-muted); }
 .idea-act:active:not(:disabled) { background: var(--blue-press); }

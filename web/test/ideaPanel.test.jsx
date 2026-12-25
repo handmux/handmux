@@ -126,6 +126,16 @@ describe('IdeaPanel', () => {
     } finally { opener.remove(); }
   });
 
+  it('keeps the field and add action in one input bar with or without voice', () => {
+    render({ micAvailable: false });
+    const bar = $('.idea-compose .input-wrap');
+    expect(bar.firstElementChild).toBe($('.idea-input'));
+    expect(bar.lastElementChild).toBe($('.idea-act'));
+    expect(bar.querySelector('.input-mic')).toBeNull();
+    render({ micAvailable: true });
+    expect(bar.querySelector('.idea-input + .input-mic + .idea-act')).toBeTruthy();
+  });
+
   it('shows an actionable voice error', () => {
     voice.error = '请给腾讯云授权';
     render();

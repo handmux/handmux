@@ -39,10 +39,23 @@ async function checkToolPanels(page) {
     if (kind === 'ideas') {
       const input = page.locator('.idea-input');
       assert.equal(await input.evaluate(el=>getComputedStyle(el).fontSize),'16px');
+      const bar = panel.locator('.idea-compose .input-wrap');
+      const inline = () => bar.evaluate(el => {
+        const field = el.querySelector('textarea').getBoundingClientRect();
+        const mic = el.querySelector('.input-mic').getBoundingClientRect();
+        const action = el.querySelector('.idea-act').getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return field.right <= mic.left && mic.right <= action.left && action.right < box.right &&
+          mic.bottom === action.bottom && mic.bottom < box.bottom && field.bottom === mic.bottom;
+      });
+      assert.ok(await inline());
+      await input.fill('long text '.repeat(40));
+      assert.ok(await inline());
       await input.fill('example');
       await page.locator('.idea-act').click();
       await page.locator('.idea-text').click();
       assert.equal(await input.inputValue(),'example');
+      assert.ok(await inline());
       assert.ok(await panel.evaluate(el=>[...el.querySelectorAll('button')].every(b=>b.offsetWidth>=44 && b.offsetHeight>=44)));
       await page.locator('.idea-cancel').click();
     } else {
