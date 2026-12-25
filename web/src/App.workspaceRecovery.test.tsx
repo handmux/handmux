@@ -1,3 +1,4 @@
+import { HomeIcon } from './components/icons.js';
 import { recordProjectTerminal, removeProjectTerminal } from './projectTask/useProjectTerminals.js';
 import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
@@ -6399,7 +6400,9 @@ describe('project ordinary terminal composition',()=>{
    const bar = requiredElement(view.container, '.windowbar');
    const back = within(bar).getByRole('button', {name: '返回项目'});
    expect(back.textContent).toBe('');
-   expect(back.querySelector('svg')).not.toBeNull();
+   const homeIcon = render(<HomeIcon />);
+   expect(back.querySelector('svg')?.isEqualNode(homeIcon.container.firstChild)).toBe(true);
+   homeIcon.unmount();
    expect(back.closest('.windowbar-scroll')).toBeNull();
 
    fireEvent.click(back);

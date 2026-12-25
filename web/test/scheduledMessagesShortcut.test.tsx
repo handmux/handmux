@@ -1,3 +1,4 @@
+import { IdeaEntry } from '../src/features/ideas/IdeaButton.js';
 import { createRef } from 'react';
 import { ConversationEntry } from '../src/components/ConversationEntry.js';
 import type { AgentConversationComposerHandle } from '../src/components/AgentConversationComposer.js';
@@ -143,6 +144,20 @@ it('serializes an explicit refresh after an in-flight snapshot so stale pre-muta
   await act(async () => { release(empty); await refresh; });
   expect(calls).toBe(2);
   expect(result.current.snapshot?.tasks).toHaveLength(1);
+});
+
+it('pairs visible labels with both fixed mobile tool icons', async () => {
+  vi.mocked(scheduledRequest).mockResolvedValue(empty);
+  const open = vi.fn();
+  const { container } = render(<IdeaEntry.Provider value={open}><Composer /></IdeaEntry.Provider>);
+  await act(async () => {});
+  const ideas = screen.getByRole('button', {name:t('app.ideas')});
+  for (const [button, label] of [[ideas,t('app.ideas')], [shortcut(),t('scheduled.shortcut')]] as const) {
+    expect(button.querySelector('svg + span')?.textContent).toBe(label);
+    expect(container.querySelector('.quick-scroll')?.contains(button)).toBe(false);
+  }
+  fireEvent.click(ideas);
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the scheduled tool in the fixed functional-key group while only replies and settings scroll', async () => {

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { t } from '../../i18n';
 import { joinPath } from '../../docPath.js';
 import type { ProjectInboxStatus } from '../../inbox.js';
-import { ChevronRightIcon, TerminalMark } from '../../components/icons.jsx';
+import { HomeIcon, TerminalMark } from '../../components/icons.jsx';
 import type { WorkspaceLens } from '../../components/LensSwitch.jsx';
 import WindowBar from '../../components/WindowBar.jsx';
 import type { Project, ProjectItemSelection } from '../../projectTask/contracts.js';
@@ -71,7 +71,7 @@ export function ProjectWindowBar({
           title={t('project.page.back')}
           onClick={returnToProject}
         >
-          <ChevronRightIcon />
+          <HomeIcon />
         </button>
       }
       trackWindowId={

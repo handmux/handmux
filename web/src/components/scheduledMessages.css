@@ -66,8 +66,8 @@
 .scheduled-shortcut-count { font-variant-numeric: tabular-nums; }
 .chat-tone-surface[data-chat-tone="light"] .scheduled-picker-input { color-scheme: light; }
 
-.quick-fix.scheduled-shortcut-neutral { background: #373b42; color: #eceef1; border-color: #6d747d; }
-.app[data-chat-tone="light"] .quick-fix.scheduled-shortcut-neutral { background: #dadde1; color: #34383f; border-color: #8d949e; }
+.quick-fix:is(.scheduled-shortcut-neutral, .cc-quick .idea-entry) { background: #373b42; color: #eceef1; border-color: #6d747d; }
+.app[data-chat-tone="light"] .quick-fix:is(.scheduled-shortcut-neutral, .cc-quick .idea-entry) { background: #dadde1; color: #34383f; border-color: #8d949e; }
 
 .scheduled-dropdown-toggle[aria-expanded="true"] .settings-page-chevron svg { transform: rotate(90deg); }
 .scheduled-dropdown { background: var(--ct-chip); border-top: .5px solid var(--ct-line); }
@@ -108,7 +108,7 @@
 
 .quick-fix.scheduled-shortcut-active { color: var(--ct-accent); background: color-mix(in srgb, var(--ct-accent) 13%, transparent); border-color: color-mix(in srgb, var(--ct-accent) 50%, transparent); }
 .quick-fix.scheduled-shortcut-alert { color: var(--ct-err-ink); background: var(--ct-err-bg); border-color: var(--ct-err-ink); }
-.quick-fix.scheduled-shortcut svg { color: inherit; }
+.cc-quick .quick-fix.idea-entry svg, .quick-fix.scheduled-shortcut svg { color: inherit; }
 
 .quick-fix.scheduled-shortcut:disabled { opacity: 1; }
 

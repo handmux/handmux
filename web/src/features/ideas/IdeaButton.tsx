@@ -5,6 +5,6 @@ import { t } from '../../i18n';
 export const IdeaEntry = createContext<(() => void) | null>(null);
 export function IdeaButton() {
   const open = useContext(IdeaEntry);
-  return open ? <button type="button" className="quick-fix idea-entry" aria-label={t('app.ideas')}
-    onClick={open}><BulbIcon /></button> : null;
+  return open ? <button type="button" className="quick-fix idea-entry"
+    onClick={open}><BulbIcon /><span>{t('app.ideas')}</span></button> : null;
 }

@@ -39,7 +39,6 @@ body:has(.app[data-device=desktop]) :is(.idea-panel,.inbox-panel,.settings-card.
   border:1px solid #ffffff16;border-radius:16px;transform:none;animation:none;
 }
 .quick-cmd[data-direct]::after { content:" ↑"; opacity:.8; }
-.quick-fix.idea-entry { flex:none; width:36px; padding-inline:6px }
 .idea-row .idea-del { width:auto;min-width:44px;font-size:13px }
 .upload-progress {
   position:fixed; right:12px; top:calc(var(--system-height,46px) + 6px);
