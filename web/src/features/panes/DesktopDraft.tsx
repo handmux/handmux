@@ -1,5 +1,6 @@
-import {useImperativeHandle, useMemo, useRef, useState, type MutableRefObject, type PointerEvent} from 'react';
-import {flushSync} from 'react-dom';
+import {useContext, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject, type PointerEvent} from 'react';
+import {PaneToolHosts} from './PaneToolHosts.js';
+import {createPortal, flushSync} from 'react-dom';
 import BottomDock, {type BottomDockHandle, type BottomDockProps} from '../../components/BottomDock.js';
 import {KeyboardIcon} from '../../components/icons.js';
 import {t} from '../../i18n';
@@ -53,6 +54,7 @@ function useFloatingDraft() {
 export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
   dockRef: MutableRefObject<BottomDockHandle | null>; scope:string;
 }) {
+  const host = useContext(PaneToolHosts).draft;
   const insertOwner = useMemo(() => ({}), [scope,dock.pane,dock.access?.key,dock.access?.allowed]);
   const inner = useRef<BottomDockHandle | null>(null);
   const [open,setOpen] = useState(false);
@@ -81,8 +83,12 @@ export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
   }));
   const draftKey = 'tw_terminal_draft:' + JSON.stringify([scope,dock.pane]);
   return <>
-    {!open && writable && <button type="button" className="pane-draft-trigger" title={t('dock.input.enterDraft')}
-      aria-label={t('dock.kbdShow')} aria-keyshortcuts="Shift+Enter" onClick={focus}><KeyboardIcon/></button>}
+    {host && writable && createPortal(
+      <button type="button" className="pane-draft-trigger" title={t(open ? 'dock.input.exitDraft' : 'dock.input.enterDraft')}
+        aria-label={t(open ? 'dock.kbdHide' : 'dock.kbdShow')} aria-expanded={open} disabled={sending}
+        aria-keyshortcuts={open ? 'Escape' : 'Shift+Enter'}
+        onPointerDown={event => { if (event.button === 0) event.preventDefault(); }}
+        onClick={() => open ? dismiss(true) : focus()}><KeyboardIcon down={open}/></button>, host)}
     <div className="pane-draft-area" hidden={!open}>
       <div ref={panel} className="pane-draft" style={{
         width:box.width,height:box.height,marginRight:'min('+box.right+'px, max(0px, 100% - '+box.width+'px))',

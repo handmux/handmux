@@ -1,6 +1,9 @@
 import {afterEach, beforeEach,describe,it,expect,vi} from 'vitest';
 import {act,cleanup,fireEvent,render} from '@testing-library/react';
 import type {BottomDockHandle} from '../../components/BottomDock.js';
+import {usePaneTools} from './PaneTools.js';
+import {PaneToolHosts} from './PaneToolHosts.js';
+import type {ComponentProps} from 'react';
 import {DesktopDraft} from './DesktopDraft.js';
 import {sendText} from '../../api.js';
 
@@ -10,10 +13,18 @@ vi.mock('../../api.js',async original => ({
 
 beforeEach(() => {localStorage.clear();vi.clearAllMocks();});
 afterEach(cleanup);
+function Pane(props:ComponentProps<typeof DesktopDraft>) {
+  const tools=usePaneTools({id:props.pane,label:'tools',chat:false,canChange:false,change:vi.fn()});
+  return <PaneToolHosts.Provider value={tools.hosts}>
+    {tools.toolbar}
+    <DesktopDraft {...props}/>
+  </PaneToolHosts.Provider>;
+}
+
 function setup() {
   const dockRef:{current:BottomDockHandle|null} = {current:null};
   const props = {dockRef,scope:'window',desktopUnified:true,onSent:vi.fn(),onInputError:vi.fn(),onText:vi.fn(),onKey:vi.fn(),onReturnToTerminal:vi.fn()};
-  const renderPane = (allowed:boolean) => <DesktopDraft pane="a" access={{key:'a',allowed}} {...props}/>;
+  const renderPane = (allowed:boolean) => <Pane pane="a" access={{key:'a',allowed}} {...props}/>;
   const view = render(renderPane(true));
   const editor = () => view.container.querySelector<HTMLTextAreaElement>('textarea.input-text')!;
   const open = () => fireEvent.click(view.container.querySelector('.pane-draft-trigger')!);
@@ -23,11 +34,22 @@ function setup() {
   return {open,type,editor,send,visible,view,props,revoke:()=>view.rerender(renderPane(false))};
 }
 describe('desktop terminal editor',() => {
+  it('toggles the same editor from its toolbar without discarding text', () => {
+    const {view,open,type,editor,visible}=setup();
+    const button=view.container.querySelector('.pane-tools .pane-draft-trigger')!;
+    open();type('saved');
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(button);
+    expect(visible()).toBe(false);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    open();
+    expect(editor().value).toBe('saved');
+  });
   it('retains separate drafts across blur, Escape, and restoring one pane',async () => {
     const {open,type,editor,send,visible,view,props}=setup();
     expect(visible()).toBe(false);
     open();type('A');
-    const b = render(<DesktopDraft {...props} pane="b" dockRef={{current:null}}/>);
+    const b = render(<Pane {...props} pane="b" dockRef={{current:null}}/>);
     fireEvent.click(b.container.querySelector('.pane-draft-trigger')!);
     const second=b.container.querySelector<HTMLTextAreaElement>('textarea.input-text')!;
     fireEvent.change(second,{target:{value:'B'}});

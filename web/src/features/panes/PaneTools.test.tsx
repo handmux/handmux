@@ -1,7 +1,7 @@
 import {cleanup, fireEvent, render, within} from '@testing-library/react';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import TerminalOverlays, {type TerminalOverlaysProps} from '../../components/TerminalOverlays.js';
-import {PaneStatusHost} from './PaneStatusHost.js';
+import {PaneToolHosts} from './PaneToolHosts.js';
 import {usePaneTools} from './PaneTools.js';
 
 afterEach(cleanup);
@@ -24,7 +24,7 @@ function Cell({id='A', manage=true, solo=false, ...status}:Partial<TerminalOverl
   const tools = usePaneTools({id,label:id,canChange:true,chat:false,change:vi.fn(),
     actions:manage ? actions : undefined,maximize:solo ? undefined : vi.fn()});
   return <section onContextMenu={tools.onContextMenu}>
-    <PaneStatusHost.Provider value={tools.statusHost}><TerminalOverlays {...props} {...status}/></PaneStatusHost.Provider>
+    <PaneToolHosts.Provider value={tools.hosts}><TerminalOverlays {...props} {...status}/></PaneToolHosts.Provider>
     {tools.toolbar}
   </section>;
 }

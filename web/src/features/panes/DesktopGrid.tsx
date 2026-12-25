@@ -1,4 +1,4 @@
-import {PaneStatusHost} from './PaneStatusHost.js';
+import {PaneToolHosts} from './PaneToolHosts.js';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement} from 'react';
 import Dropdown from '../../components/Dropdown.js';
 import {useWorkspaceRefs} from '../../app/useWorkspaceRefs.js';
@@ -120,7 +120,7 @@ function DesktopCell({ctx,current,cell,hasSelection,realtime,activeLayer,maximiz
     }}
     onFocusCapture={event => { if (event.currentTarget.contains(event.target)) select(); }}
     style={expanded ? {inset:0} : {left:x*100+'%',top:y*100+'%',width:width*100+'%',height:height*100+'%'}}>
-    <PaneStatusHost.Provider value={tools.statusHost}>
+    <PaneToolHosts.Provider value={tools.hosts}>
     {surface.placeholderPane ? <div className="pane-placeholder" role="status" aria-label={t('pane.unavailable')}>
       <strong>{terminalPaneLabel(pane)}</strong><span>{terminalPaneTypeLabel(pane.paneType)}</span><span>{t('pane.unavailable')}</span>
     </div> : chatLens ? <>
@@ -134,7 +134,7 @@ function DesktopCell({ctx,current,cell,hasSelection,realtime,activeLayer,maximiz
       <TerminalDock {...base} chatRecovery={chatRecovery} toolsHost={toolsHost} terminalInputQueue={terminalInputQueue}
         input={{terminalFocused:active && ctx.input.terminalFocused,focusTerminal:() => handles.termRef.current?.focusInput()}}/>
     </>}
-    </PaneStatusHost.Provider>
+    </PaneToolHosts.Provider>
     {tools.toolbar}
   </section>;
 }

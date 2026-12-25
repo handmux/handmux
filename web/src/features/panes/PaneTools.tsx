@@ -1,4 +1,4 @@
-import {useRef, useState, type MouseEvent} from 'react';
+import {useMemo, useRef, useState, type MouseEvent} from 'react';
 import {getLangCode, t} from '../../i18n';
 import { MoreHorizontalIcon, SplitHIcon, SplitVIcon, XIcon } from '../../components/icons.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
@@ -30,6 +30,8 @@ function MaximizeIcon({restore}: {restore: boolean}) {
 
 export function usePaneTools({id,label,chat,canChange,change,actions,maximized=false,maximize}: Props) {
   const [statusHost,setStatusHost] = useState<HTMLDivElement | null>(null);
+  const [draftHost,setDraftHost] = useState<HTMLDivElement | null>(null);
+  const hosts = useMemo(() => ({status:statusHost,draft:draftHost}),[statusHost,draftHost]);
   const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string;showMax:boolean} | null>(null);
   const [expand,restore,warning] = words[getLangCode()];
   const maxLabel = maximized ? restore : expand;
@@ -64,6 +66,7 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
         </svg>
       </button>
     </span>}
+    {!chat && <div className="pane-draft-slot" ref={setDraftHost}/>}
     {maximize && <button type="button" className="pane-max" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
       <MaximizeIcon restore={maximized}/></button>}
     {actions && <button type="button" className="pane-more" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}
@@ -97,5 +100,5 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
       </div>
     </OverlayPortal>}
   </div>;
-  return {toolbar,onContextMenu,statusHost};
+  return {toolbar,onContextMenu,hosts};
 }

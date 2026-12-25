@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { PaneStatusHost } from '../features/panes/PaneStatusHost.js';
+import { PaneToolHosts } from '../features/panes/PaneToolHosts.js';
 import { useContext, useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent } from 'react';
 import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { expandToLines, expandToParagraph } from '../terminalSelection.js';
@@ -95,7 +95,7 @@ function PaneStatus({ready, connected, connectionInfo, transportOpen, onTranspor
 }
 
 export default function TerminalOverlays(props: TerminalOverlaysProps) {
-  const statusHost = useContext(PaneStatusHost);
+  const statusHost = useContext(PaneToolHosts).status;
   const {
     desktop = false,
     statusAction,

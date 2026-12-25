@@ -101,7 +101,12 @@ async function check(engine, files) {
     const latencies=[];
     for(const item of [a,b,a,b])latencies.push(await type(item,item===a?'a':'b'));
     assert.deepEqual(opens.sort(),['%1','%2']);
-    await a.locator('.pane-draft-trigger').click();
+    const keyboard=a.locator('.pane-tools .pane-draft-trigger');
+    const hasDraft=button=>button.evaluate(el=>getComputedStyle(el,'::after').content!=='none');
+    assert.equal(await keyboard.getAttribute('aria-expanded'),'false');
+    assert.equal(await hasDraft(keyboard),false);
+    await keyboard.click();
+    assert.equal(await keyboard.getAttribute('aria-expanded'),'true');
     assert.equal(await page.locator('.topbar [title="想法"]').count(),0);
     const idea=a.locator('.pane-draft .dock-page.chat .quick-scroll > :first-child + .idea-entry');
     await idea.click();
@@ -121,14 +126,16 @@ async function check(engine, files) {
     assert.ok(await editor.evaluate(el=>el===document.activeElement),'minimize must not blur the editor before click');
     await page.mouse.up();
     assert.ok(await draft.isHidden(),'first click must collapse the focused draft');
-    await a.locator('.pane-draft-trigger').click();
+    assert.equal(await hasDraft(keyboard),true);
+    assert.equal(await hasDraft(b.locator('.pane-draft-trigger')),false);
+    await keyboard.click();
     assert.equal(await editor.inputValue(),'kept-by-A');
     const checkActive=async selected=>{
       for (const pane of [a,b]) {
         assert.equal(await pane.getAttribute('data-active'),pane===selected?'true':null);
         await page.waitForFunction(({id,opacity})=>{
           const cell=document.querySelector('.desktop-cell[data-pane="'+id+'"]');
-          const controls=cell.querySelectorAll('.pane-tools,.pane-draft-trigger,.term-pager');
+          const controls=cell.querySelectorAll('.pane-tools,.term-pager');
           return controls.length && [...controls].every(el=>getComputedStyle(el).opacity===opacity);
         },{id:await pane.getAttribute('data-pane'),opacity:pane===selected?'1':'0.3'});
       }
@@ -147,7 +154,7 @@ async function check(engine, files) {
     await second.fill('kept-by-B');
     assert.equal(await editor.inputValue(),'kept-by-A');
     await editor.press('Escape');
-    await a.locator('.pane-draft-trigger').click();
+    await keyboard.click();
     assert.equal(await editor.inputValue(),'kept-by-A');
     const bounds=await a.boundingBox();
     const drag=async(selector,x,y)=>{
@@ -162,15 +169,24 @@ async function check(engine, files) {
     await drag('.pane-draft-grip',bounds.x+bounds.width+100,bounds.y);
     const moved=await draft.boundingBox();
     assert.ok(moved.x>=bounds.x && moved.x+moved.width<=bounds.x+bounds.width);
-    assert.ok(moved.y>=bounds.y && moved.y<=bounds.y+12);
+    assert.ok(moved.y>=bounds.y+47 && moved.y<=bounds.y+52);
+    await keyboard.click();
+    assert.ok(await draft.isHidden());
+    await keyboard.click();
+    assert.equal(await editor.inputValue(),'kept-by-A');
     await page.setViewportSize({width:780,height:420});
-    const narrow=await a.boundingBox(), constrained=await draft.boundingBox();
-    assert.ok(constrained.width<420 && constrained.width<=narrow.width && constrained.height<=narrow.height);
+    await page.waitForFunction(()=>document.querySelector('.desktop-cell').clientWidth < 420);
+    const {narrow,constrained}=await a.evaluate(el=>({
+      narrow:el.getBoundingClientRect().toJSON(),
+      constrained:el.querySelector('.pane-draft').getBoundingClientRect().toJSON(),
+    }));
+    assert.ok(constrained.width<420 && constrained.width<=narrow.width && constrained.height<=narrow.height,JSON.stringify({narrow,constrained}));
     assert.ok(await a.locator('.pane-draft-head button').isVisible());
     await page.setViewportSize({width:1820,height:740});
     await b.locator('.terminal.desktop-input').click();
     await a.locator('.pane-draft .input-send').click();
     await draft.waitFor({state:'hidden'});
+    assert.equal(await hasDraft(keyboard),false);
     assert.deepEqual(writes.pop(),{path:'/api/send',pane:'%1',text:'kept-by-A',enter:true});
     assert.equal(await b.evaluate(node=>node.contains(document.activeElement)),false);
     await Promise.all([page.waitForRequest('**/api/input'),page.keyboard.press('x')]);
@@ -193,6 +209,7 @@ async function check(engine, files) {
     await checkMode(0);
     await modes.last().click();
     await checkMode(1);
+    assert.equal(await keyboard.count(),0);
     await a.locator('.cc-text').fill('private-conversation');
     latencies.push(await type(b,'c'));
     assert.equal(await a.locator('.cc-text').inputValue(),'private-conversation');

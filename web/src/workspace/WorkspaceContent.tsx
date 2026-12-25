@@ -1,4 +1,4 @@
-import {PaneStatusHost} from '../features/panes/PaneStatusHost.js';
+import {PaneToolHosts} from '../features/panes/PaneToolHosts.js';
 import {useDesktopScale} from '../features/panes/useDesktopScale.js';
 import {DesktopGrid, type DesktopContext} from '../features/panes/DesktopGrid.js';
 import {usePaneTools} from '../features/panes/PaneTools.js';
@@ -146,7 +146,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
             ctx={desktopContext} current={displayWorkspace}/> : <>
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
           <div ref={solo} onContextMenu={standalone ? paneTools.onContextMenu : undefined} className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
-            <PaneStatusHost.Provider value={paneTools.statusHost}>
+            <PaneToolHosts.Provider value={paneTools.hosts}>
             <PaneSurfaceHost
               ownerKey={paneSurfaceOwnerKey}
               controlsKey={paneSurfaceControlsKey}
@@ -166,7 +166,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
               controls={placeholderPane ? null : chatLens ? (
               conversationDock
           ) : standalone || !projectAgent.selection ? terminalDock : null} />
-            </PaneStatusHost.Provider>
+            </PaneToolHosts.Provider>
             {standalone && !placeholderPane && paneTools.toolbar}
           </div></>}
         </>
