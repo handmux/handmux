@@ -43,7 +43,7 @@ describe('multiline field styles',()=>{
   it.each([
     ['terminal dock','<textarea class="input-text"></textarea>','7px 6px 7px 11px','156px','22px'],
     ['conversation composer','<textarea class="cc-text"></textarea>','2px 0px 0px','132px','22px'],
-    ['idea composer','<textarea class="input-text idea-input"></textarea>','7px 6px 7px 11px','96px','22px'],
+    ['idea composer','<textarea class="idea-input"></textarea>','8px 10px','96px','1.4'],
   ])('preserves the dedicated %s layout and programmatic growth',(_name,markup,padding,maxHeight,lineHeight)=>{
     const style=field(markup);expect(style.resize).toBe('none');expect(style.padding).toBe(padding);expect(style.maxHeight).toBe(maxHeight);expect(style.lineHeight).toBe(lineHeight);
     const input=surface.querySelector('textarea')!;input.style.height='72px';expect(getComputedStyle(input).height).toBe('72px');

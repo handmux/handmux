@@ -4,10 +4,6 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
-### Changed
-
-- 记录和编辑想法时，输入框与键盘模式保持一致，麦克风和添加、保存按钮都放在长输入条内。
-
 ### Fixed
 
 - 点击「压缩上下文」后，按钮立即显示「压缩中」，修复了 Codex 仍在压缩时按钮提前恢复可用的问题。

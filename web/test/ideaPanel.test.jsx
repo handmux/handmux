@@ -68,22 +68,6 @@ describe('IdeaPanel', () => {
     expect($('.voice-error').textContent).toBe('请给腾讯云授权');
   });
 
-  it.each(['sentence', 'streaming'])('keeps the %s mic and add action in the keyboard-style input', (voiceMode) => {
-    render({ voiceMode });
-    const field = $('.idea-compose .input-wrap');
-    expect(field).not.toBeNull();
-    expect(field.querySelector('.input-text')).toBe($('.idea-input'));
-    expect(field.querySelector('.input-mic')).not.toBeNull();
-    expect(field.querySelector('.idea-act')).not.toBeNull();
-    voice.state = 'recording';
-    render({ voiceMode });
-    expect(field.classList.contains('recording')).toBe(true);
-    voice.state = 'finalizing';
-    render({ voiceMode });
-    expect(field.classList.contains('recognizing')).toBe(true);
-    expect(field.querySelector('.input-mic').disabled).toBe(true);
-  });
-
   it('一句话定稿补入已有内容，并且实时模式也显示音量波形', () => {
     render({ voiceMode: 'sentence' });
     const input = $('.idea-input');
