@@ -32,6 +32,25 @@ body:has(.app[data-device=desktop]) .action-sheet :is(.sheet-action,.sheet-cance
   min-height:36px;font-size:14px;cursor:pointer;
 }
 body:has(.app[data-device=desktop]) .action-sheet .sheet-action:not(:disabled):hover {background:#ffffff13}
+/* Workspace management shares one dialog shell, including project-specific actions. */
+body:has(.app[data-device=desktop]) .settings-card.management-sheet {
+  width:min(380px,calc(100vw - 24px));padding:8px 16px 16px;background:#232427;color:#e6e6e6;
+}
+body:has(.app[data-device=desktop]) .management-sheet .settings-head {
+  margin:0;padding:0 0 6px;border-bottom:1px solid #ffffff17;
+}
+body:has(.app[data-device=desktop]) .management-sheet .settings-title {font-size:16px;letter-spacing:0}
+body:has(.app[data-device=desktop]) .management-sheet .sheet-actions {
+  margin:0 -16px;padding:12px 16px 0;overscroll-behavior:contain;
+}
+body:has(.app[data-device=desktop]) .management-sheet :is(.sheet-action,.sheet-cancel) {
+  min-width:0;padding:9px 10px;border:1px solid #ffffff0f;background:#ffffff09;overflow-wrap:anywhere;
+}
+body:has(.app[data-device=desktop]) .management-sheet .sheet-action-icon svg {width:16px;height:16px}
+body:has(.app[data-device=desktop]) .management-sheet .sheet-action.armed:not(:disabled) {
+  border-color:#ff453a59;background:#ff453a29;color:var(--red);
+}
+body:has(.app[data-device=desktop]) .management-sheet :is(.sheet-cancel,.settings-close):hover {background:#ffffff13;cursor:pointer}
 body:has(.app[data-device=desktop]) :is(.idea-panel,.inbox-panel,.settings-card.usage-card) {
   position:fixed;inset:calc(var(--system-height,46px) + 6px) 12px auto auto;
   width:min(384px,calc(100vw - 24px));max-width:384px;

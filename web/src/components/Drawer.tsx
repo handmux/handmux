@@ -1645,7 +1645,7 @@ export default function Drawer({
       {renameTarget && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
-      <ActionSheet className={showCreationActions ? 'project-management-dialog drawer-project-menu' : 'project-management-dialog'} key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
+      <ActionSheet management className={showCreationActions ? 'project-management-dialog drawer-project-menu' : 'project-management-dialog'} key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
         onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectDeleteError(null); } }}
         actions={menuProject ? [
           ...(showCreationActions ? [{key:'new-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.create'),disabled:projectDeleteBusy,onClick:()=>{
@@ -1684,7 +1684,7 @@ export default function Drawer({
         {menuProject && memberError(menuProject.id)}
         {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>
-      <ActionSheet
+      <ActionSheet management
         open={!!menuSession}
         title={t('app.manageSession')}
         subtitle={menuSession

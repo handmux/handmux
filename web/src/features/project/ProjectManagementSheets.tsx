@@ -194,7 +194,7 @@ function ProjectTerminalSheets({
   } = terminal;
   return (
     <>
-      <ActionSheet
+      <ActionSheet management
         className="project-management-dialog"
         key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'}
         open={!!projectTerminalMenu}
@@ -305,7 +305,7 @@ function ProjectRoleMenu({
     deleteManagedProjectRole,
   } = agent;
   return (
-    <ActionSheet
+    <ActionSheet management
       className="project-management-dialog"
       key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
       open={!!projectRoleMenu}

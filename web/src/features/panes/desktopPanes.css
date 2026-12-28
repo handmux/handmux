@@ -40,13 +40,13 @@
 @media (prefers-reduced-motion:no-preference) {
   .desktop-cell .term-pager {transition:opacity .14s;}
 }
-.pane-tools button,.pane-menu button {
+.pane-tools button {
   appearance:none; display:inline-flex; align-items:center; justify-content:center; color:inherit; background:transparent;
   border:0; border-radius:6px; height:30px; min-width:30px; padding:0 6px; font:inherit; font-size:12px; cursor:pointer;
 }
 .pane-tools > :not(.pane-status) {flex:none;}
-.pane-tools svg,.pane-menu svg {width:16px;height:16px;flex:none;}
-.pane-tools button:hover,.pane-menu button:hover {background:#8883;}
+.pane-tools svg {width:16px;height:16px;flex:none;}
+.pane-tools button:hover {background:#8883;}
 .pane-lens { display:flex; align-items:center; gap:2px; }
 .pane-draft-slot:not(:empty) + .pane-lens::before,
 .pane-lens:not(:last-child)::after {
@@ -90,11 +90,6 @@
 @container pane (max-width:158px) {
   .pane-tools button,.pane-status .pane-connection {min-width:0; width:min(30px, calc((100cqw - 8px) / 5)); padding:0;}
 }
-.pane-menu-backdrop { position:fixed;inset:0;z-index:var(--z-overlay-dialog,900); }
-.pane-menu { position:fixed;width:196px;max-height:calc(100dvh - 12px);overflow:auto;border:1px solid #fff2;border-radius:13px;
-  background:#28292df7;color:#f3f3f3;box-shadow:0 10px 40px #0006;padding:5px;}
-.pane-menu button { width:100%;justify-content:flex-start;gap:8px;min-height:36px;font-size:14px; }
-.pane-menu .danger { color:#ff827a; }
 .pane-divider {position:absolute;z-index:16;touch-action:none;user-select:none;}
 .pane-divider[aria-orientation=vertical] {width:8px;transform:translateX(-50%);cursor:col-resize;}
 .pane-divider[aria-orientation=horizontal] {height:8px;transform:translateY(-50%);cursor:row-resize;}
@@ -102,3 +97,10 @@
 .pane-divider:is(:hover,:focus-visible,[data-dragging]) {background:#599eed66;}
 .pane-divider[data-dragging] {background:#65adff;}
 @media (prefers-reduced-motion:reduce) { .pane-tools {transition:none;} }
+
+.pane-tool-tip {
+  position:fixed; pointer-events:none; z-index:1000; box-sizing:border-box;
+  max-width:min(320px, 100vw - 16px); padding:5px 9px; border-radius:7px;
+  font:500 12px/1.45 system-ui; overflow-wrap:anywhere;
+  color:#f4f5f7; background:#24272c; border:1px solid #ffffff24; box-shadow:0 3px 12px #0003;
+}

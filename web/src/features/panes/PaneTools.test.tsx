@@ -52,8 +52,21 @@ describe('desktop pane toolbar', () => {
   it('keeps both split actions available on a single terminal', () => {
     const view = render(<Cell solo/>);
     fireEvent.click(view.getByRole('button',{name:'管理分屏'}));
-    const menu = within(view.getByRole('dialog',{name:'A'}));
-    expect(menu.getAllByRole('button').map(button=>button.textContent)).toEqual(['左右分屏','上下分屏']);
+    const menu = view.getByRole('dialog',{name:'分屏管理，A'});
+    expect(menu.matches('.management-sheet.action-sheet')).toBe(true);
+    expect([...menu.querySelectorAll('.sheet-action')].map(button=>button.textContent)).toEqual(['左右分屏','上下分屏']);
+  });
+  it('uses the same management dialog on right click and requires confirmation to close', () => {
+    const view = render(<Cell/>);
+    fireEvent.contextMenu(view.container.querySelector('section')!);
+    const menu = within(view.getByRole('dialog',{name:'分屏管理，A'}));
+    expect(menu.getByRole('button',{name:'最大化窗格'})).toBeTruthy();
+    fireEvent.click(menu.getByRole('button',{name:'关闭此分屏'}));
+    expect(actions.closeManagedPane).not.toHaveBeenCalled();
+    const confirm = within(view.getByRole('alertdialog'));
+    fireEvent.click(confirm.getByRole('button',{name:'取消'}));
+    expect(view.queryByRole('alertdialog')).toBeNull();
+    expect(actions.closeManagedPane).not.toHaveBeenCalled();
   });
   it('splits only the clicked pane without opening the map, and respects permissions', () => {
     const view = render(<><Cell manage={false}/><Cell id="B"/></>);
@@ -65,7 +78,7 @@ describe('desktop pane toolbar', () => {
     for (const name of ['左右分屏','上下分屏']) {
       expect(view.queryByRole('button',{name})).toBeNull();
       fireEvent.click(more);
-      fireEvent.click(within(view.getByRole('dialog',{name:'B'})).getByRole('button',{name}));
+      fireEvent.click(within(view.getByRole('dialog',{name:'分屏管理，B'})).getByRole('button',{name}));
     }
     expect(actions.splitPaneAction.mock.calls).toEqual([['B','h',false],['B','v',false]]);
     expect(view.queryByRole('dialog')).toBeNull();

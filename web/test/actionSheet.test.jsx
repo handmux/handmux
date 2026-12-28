@@ -25,6 +25,22 @@ const fire = (node, type) => act(() => node.dispatchEvent(new MouseEvent(type, {
 const sheetBtns = () => [...container.querySelectorAll('.sheet-action')];
 
 describe('ActionSheet', () => {
+  it('keeps desktop management focus inside the dialog and skips destructive actions initially', () => {
+    container.className = 'app';
+    container.dataset.device = 'desktop';
+    render({ open: true, management: true, title: '窗口管理', onClose: vi.fn(), actions: [
+      { key: 'delete', label: '删除', danger: true }, { key: 'rename', label: '重命名' },
+    ] });
+    const close = container.querySelector('.management-sheet .settings-close');
+    const cancel = container.querySelector('.sheet-cancel');
+    expect(document.activeElement).toBe(sheetBtns()[1]);
+    cancel.focus();
+    cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+    expect(document.activeElement).toBe(cancel);
+  });
+
   it('renders one button per action plus 取消', () => {
     render({ open: true, title: 'w', onClose: vi.fn(), actions: [
       { key: 'rename', label: '重命名', onClick: vi.fn() },

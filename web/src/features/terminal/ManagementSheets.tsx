@@ -80,7 +80,7 @@ export function ManagementSheets({
   const managedWindowIsLast = managedWindowList.length <= 1;
 
   return <>
-    <ActionSheet
+    <ActionSheet management
       open={!!manageWindow}
       title={transfer.mobile?.title ?? t('app.manageWindow')}
       {...(transfer.mobile && { onBack:transfer.mobile.back })}
@@ -147,7 +147,7 @@ export function ManagementSheets({
       </>}
     </ActionSheet>
     {transfer.overlays}
-    <ActionSheet
+    <ActionSheet management
       open={!!managePane}
       title={t('pane.manageTitle')}
       subtitle={managePane ? isRexPaneAddress(managePane)

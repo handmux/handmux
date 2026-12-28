@@ -1,3 +1,4 @@
+import { wrapModalTab } from '../hooks/useModalFocusTrap.js';
 import { useMenuPanel } from '../overlays/desktopMenu.js';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -27,6 +28,7 @@ export interface ActionSheetProps {
   onBack?: () => void;
   children?: ReactNode;
   className?: string;
+  management?: boolean;
 }
 
 const isActionRow = (item: ActionSheetItem): item is readonly ActionSheetAction[] => Array.isArray(item);
@@ -45,8 +47,9 @@ export default function ActionSheet({
   onBack,
   children = null,
   className = '',
+  management = false,
 }: ActionSheetProps) {
-  const panel = useMenuPanel(open);
+  const panel = useMenuPanel(open, management);
   const [armed, setArmed] = useState<string | null>(null); // key of the confirm action currently armed
   useEffect(() => { if (!open) setArmed(null); }, [open]);
   if (!open) return null;
@@ -84,6 +87,10 @@ export default function ActionSheet({
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
       <div ref={panel} onKeyDown={event => {
+        if (management && event.key === 'Tab' && document.querySelector('.app[data-device="desktop"]')) {
+          wrapModalTab(event.currentTarget, event);
+          return;
+        }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         if (!(event.target instanceof HTMLButtonElement)) return;
         const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.sheet-action:not(:disabled)'));
@@ -92,7 +99,7 @@ export default function ActionSheet({
         event.stopPropagation();
         const next = buttons.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
         buttons[(next + buttons.length) % buttons.length]?.focus();
-      }} className={`settings-card bind-session-sheet action-sheet${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
+      }} className={`settings-card bind-session-sheet action-sheet${management ? ' management-sheet' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
         <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
           {onBack

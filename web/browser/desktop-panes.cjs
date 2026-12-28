@@ -175,8 +175,23 @@ async function check(engine, files, device = 'desktop') {
       }
     };
     await b.locator('.term-pager-handle').waitFor();
-    await b.locator('.pane-draft-trigger').hover();
-    await page.waitForTimeout(220);
+    const tooltip=page.getByRole('tooltip');
+    const checkHint=async(button,expected)=>{
+      const before=await button.boundingBox();
+      await button.hover();
+      await tooltip.waitFor();
+      assert.match(await tooltip.innerText(),expected);
+      assert.equal(await button.getAttribute('title'),null);
+      assert.equal(await button.getAttribute('aria-describedby'),await tooltip.getAttribute('id'));
+      assert.deepEqual(await button.boundingBox(),before);
+      const box=await tooltip.boundingBox();
+      assert.ok(box.x>=0 && box.x+box.width<=page.viewportSize().width);
+      await page.mouse.move(0,0);
+      await tooltip.waitFor({state:'hidden'});
+    };
+    await checkHint(b.locator('.pane-draft-trigger'),/Shift \+ Enter/);
+    await checkHint(b.locator('.pane-more'),/左右分屏.*上下分屏.*关闭/);
+    await checkHint(b.locator('.pane-connection'),/终端传输状态.*ms/);
     await checkActive(a);
     assert.equal(await draft.evaluate(el=>getComputedStyle(el).opacity),'1');
     assert.ok(await editor.evaluate(el=>el===document.activeElement));
@@ -237,7 +252,7 @@ async function check(engine, files, device = 'desktop') {
         assert.equal(rect.height,30);
         assert.equal(rect.width,30);
         assert.ok(await button.locator('svg').isVisible());
-        assert.ok(await button.getAttribute('title'));
+        assert.equal(await button.getAttribute('title'),null);
       }
     };
     const fixedControls=async()=>a.evaluate(cell=>{
@@ -253,6 +268,15 @@ async function check(engine, files, device = 'desktop') {
       } finally {cell.style.width=saved;}
     });
     await checkMode(0);
+    await checkHint(modes.first(),/当前模式.*终端/);
+    await checkHint(modes.last(),/切换到对话视图/);
+    await modes.first().focus();
+    // WebKit uses Option+Tab to include buttons in keyboard navigation.
+    await page.keyboard.press(engine===webkit ? 'Alt+Tab' : 'Tab');
+    assert.ok(await modes.last().evaluate(el=>el===document.activeElement),await page.evaluate(()=>document.activeElement.outerHTML.slice(0,150)));
+    await tooltip.waitFor();
+    assert.match(await tooltip.innerText(),/切换到对话视图/);
+    await checkHint(a.locator('.pane-max'),/最大化窗格/);
     const positions=await fixedControls();
     for(const controls of positions) assert.ok(controls[0][2]>0 && controls[1][2]>0);
     assert.ok((await keyboard.boundingBox()).x < (await modes.first().boundingBox()).x);
@@ -266,10 +290,20 @@ async function check(engine, files, device = 'desktop') {
     const mixed=await paint(['%2'],'mixed');
     assert.deepEqual([...connections.keys()],['%2']);
     assert.deepEqual(writes,[['%1','61'],['%2','62'],['%1','61'],['%2','62'],['%2','63']].map(([pane,hex])=>({path:'/api/input',pane,hex})));
+    const checkModal=async()=>{
+      const panel=page.locator('.management-sheet');
+      await panel.waitFor();
+      const box=await panel.boundingBox();
+      const {width,height}=page.viewportSize();
+      assert.ok(Math.abs(box.x+box.width/2-width/2)<1,JSON.stringify(box));
+      assert.ok(Math.abs(box.y+box.height/2-height/2)<1,JSON.stringify(box));
+      assert.ok(await panel.evaluate(node=>node.contains(document.activeElement)));
+    };
     for (const width of [780,1820]) {
       await page.setViewportSize({width,height:740});
       assert.equal(await b.locator('.pane-tools .pane-split').count(),0);
       await b.locator('.pane-more').click();
+      await checkModal();
       for (const name of ['左右分屏','上下分屏']) {
         assert.ok(await page.locator('.pane-menu').getByRole('button',{name}).isVisible());
       }
@@ -292,8 +326,14 @@ async function check(engine, files, device = 'desktop') {
     // Move the selected split as a unit and verify that cancelling is side-effect free.
     const row=page.locator('.session-window-row[data-window-id="@1"]');
     const dest=page.locator('section[data-session-name="destination"]');
+    await dest.locator('.session-section-header').hover();
+    await dest.locator('.session-section-menu').click();
+    await checkModal();
+    await page.keyboard.press('Escape');
+    await page.locator('.management-sheet').waitFor({state:'hidden'});
     await row.hover();
     await row.locator('.session-window-menu').click();
+    await checkModal();
     await page.locator('.window-transfer-open').click();
     await page.locator('.window-transfer-target').first().click();
     const confirm=page.locator('.window-transfer-confirm');

@@ -29,7 +29,7 @@ export function useDesktopMenuAnchor(desktop: boolean) {
   }, [desktop]);
 }
 
-export function useMenuPanel(open: boolean) {
+export function useMenuPanel(open: boolean, centered: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const panel = ref.current;
@@ -42,10 +42,10 @@ export function useMenuPanel(open: boolean) {
       panel.style.top = Math.max(8, Math.min(point.y + 4, window.innerHeight - height - 8)) + 'px';
       panel.style.transform = 'none';
     }
-    place();
-    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+    if (!centered) place();
+    const resize = !centered && typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
     resize?.observe(panel);
-    window.addEventListener('resize', place);
+    if (!centered) window.addEventListener('resize', place);
     panel.querySelector<HTMLElement>('button.sheet-action:not(:disabled):not(.danger),button.sheet-cancel')?.focus({preventScroll:true});
     return () => {
       resize?.disconnect();
@@ -55,6 +55,6 @@ export function useMenuPanel(open: boolean) {
           point.trigger.focus({preventScroll:true});
       });
     };
-  }, [open]);
+  }, [open, centered]);
   return ref;
 }

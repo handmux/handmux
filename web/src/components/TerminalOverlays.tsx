@@ -1,3 +1,4 @@
+import { PaneToolButton } from '../features/panes/PaneToolButton.js';
 import { createPortal } from 'react-dom';
 import { PaneToolHosts } from '../features/panes/PaneToolHosts.js';
 import { useContext, useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent } from 'react';
@@ -86,12 +87,12 @@ function PaneStatus({ready, connected, connectionInfo, transportOpen, onTranspor
   const {mode, quality, rttMs} = connectionInfo;
   const latency = rttMs == null ? '— ms' : rttMs + ' ms';
   const label = [t(`terminal.transport_${mode}`), t(`terminal.connection_${quality}`), latency].join(' · ');
-  return <button type="button" className="pane-connection" data-mode={mode} data-quality={quality}
-    data-fallback={!!transportFallback || undefined} aria-label={label} title={label}
+  return <PaneToolButton type="button" className="pane-connection" data-mode={mode} data-quality={quality}
+    data-fallback={!!transportFallback || undefined} aria-label={label} hint={t('terminal.transport_detail_title') + ' · ' + label}
     aria-expanded={transportOpen} aria-haspopup="dialog" onClick={onTransportToggle}>
     <span aria-hidden="true" className="pane-connection-dot"/>
     <span>{mode === 'snapshot' ? t('terminal.transport_snapshot') : latency}</span>
-  </button>;
+  </PaneToolButton>;
 }
 
 export default function TerminalOverlays(props: TerminalOverlaysProps) {

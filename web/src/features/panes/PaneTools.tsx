@@ -1,6 +1,8 @@
+import { PaneToolButton } from './PaneToolButton.js';
 import {useMemo, useRef, useState, type MouseEvent} from 'react';
 import {getLangCode, t} from '../../i18n';
 import { MoreHorizontalIcon, SplitHIcon, SplitVIcon, XIcon } from '../../components/icons.js';
+import ActionSheet from '../../components/ActionSheet.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap.js';
 import { OverlayPortal } from '../../overlays/OverlayHost.js';
@@ -32,7 +34,7 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
   const [statusHost,setStatusHost] = useState<HTMLDivElement | null>(null);
   const [draftHost,setDraftHost] = useState<HTMLDivElement | null>(null);
   const hosts = useMemo(() => ({status:statusHost,draft:draftHost}),[statusHost,draftHost]);
-  const [menu,setMenu] = useState<{x:number;y:number;confirm?:boolean;id:string;showMax:boolean} | null>(null);
+  const [menu,setMenu] = useState<{confirm?:boolean;id:string;showMax:boolean} | null>(null);
   const [expand,restore,warning] = words[getLangCode()];
   const maxLabel = maximized ? restore : expand;
   const dialogRef = useRef<HTMLElement>(null);
@@ -41,63 +43,64 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
   const open = !!menu && menu.id === id;
   const dismiss = () => setMenu(null);
   useBackButton(open,dismiss);
-  useModalFocusTrap({active:open,dialogRef,initialFocusRef:cancel,returnFocusRef:trigger,onClose:dismiss});
+  useModalFocusTrap({active:open && !!menu.confirm,dialogRef,initialFocusRef:cancel,returnFocusRef:trigger,onClose:dismiss});
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
     if (!actions || event.defaultPrevented || !(event.target instanceof Element)
       || event.target.closest('textarea,input,button,a,[contenteditable],.chat-msg,.chat-md,.chat-bubble')
       || window.getSelection()?.toString()) return;
     event.preventDefault();
     event.stopPropagation();
-    setMenu({id,x:event.clientX,y:event.clientY,showMax:true});
+    setMenu({id,showMax:true});
   };
+  const current = t('terminal.transport_detail_current') + ' · ';
+  const splitHint = [t('pane.splitH'), t('pane.splitV'), ...(maximize ? [t('pane.close')] : [])].join(' · ');
   const terminalLabel = t('settings.group_terminal');
   const chatLabel = t('settings.group_chat');
   const toolbar = <div className="pane-tools" role="group" aria-label={label} data-open={open || undefined}>
     {!chat && <div className="pane-status" ref={setStatusHost}/>}
     {!chat && <div className="pane-draft-slot" ref={setDraftHost}/>}
     {canChange && <span className="pane-lens">
-      <button type="button" title={terminalLabel} aria-label={terminalLabel} aria-pressed={!chat} onClick={() => change('terminal')}>
+      <PaneToolButton type="button" hint={chat ? t('lens.toTerminal') : current + terminalLabel} aria-label={terminalLabel} aria-pressed={!chat} onClick={() => change('terminal')}>
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="m3 5 5 5-5 5m7 0h7"/>
         </svg>
-      </button>
-      <button type="button" title={chatLabel} aria-label={chatLabel} aria-pressed={chat} onClick={() => change('chat')}>
+      </PaneToolButton>
+      <PaneToolButton type="button" hint={chat ? current + chatLabel : t('lens.toChat')} aria-label={chatLabel} aria-pressed={chat} onClick={() => change('chat')}>
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4.2 13.8a7.4 7.4 0 1 1 3.3 2.6L3 17.5Z"/>
         </svg>
-      </button>
+      </PaneToolButton>
     </span>}
-    {maximize && <button type="button" className="pane-max" aria-label={maxLabel} title={maxLabel} onClick={maximize}>
-      <MaximizeIcon restore={maximized}/></button>}
-    {actions && <button type="button" className="pane-more" ref={trigger} title={t('pane.manage')} aria-label={t('pane.manage')}
-      aria-expanded={open} onClick={e => {
-        const rect = e.currentTarget.getBoundingClientRect();
+    {maximize && <PaneToolButton type="button" className="pane-max" aria-label={maxLabel} hint={maxLabel} onClick={maximize}>
+      <MaximizeIcon restore={maximized}/></PaneToolButton>}
+    {actions && <PaneToolButton type="button" className="pane-more" ref={trigger} hint={splitHint} aria-label={t('pane.manage')}
+      aria-haspopup="dialog" aria-expanded={open} onClick={e => {
         const hidden = (selector:string) => !e.currentTarget.parentElement?.querySelector(selector)?.getClientRects().length;
-        setMenu({id,x:rect.right - 196,y:rect.bottom+4,showMax:hidden('.pane-max')});
-      }}><MoreHorizontalIcon/></button>}
+        setMenu({id,showMax:hidden('.pane-max')});
+      }}><MoreHorizontalIcon/></PaneToolButton>}
     {actions && open && menu && <OverlayPortal>
-      <div className={menu.confirm ? 'auth-logout-backdrop' : 'pane-menu-backdrop'} role="presentation"
+      {menu.confirm ? <div className="auth-logout-backdrop" role="presentation"
         onClick={event => { if (event.currentTarget === event.target) dismiss(); }}>
-        <section ref={dialogRef} className={menu.confirm ? 'auth-logout-dialog' : 'pane-menu'}
-          tabIndex={-1} role={menu.confirm ? 'alertdialog' : 'dialog'} aria-modal="true" aria-label={label}
-          style={menu.confirm ? undefined : {left:Math.max(6,Math.min(menu.x,window.innerWidth-204)),top:Math.max(6,Math.min(menu.y,window.innerHeight-180))}}>
-          {menu.confirm ? <>
-            <h3>{t('pane.close')} · {label}</h3>
-            <p>{warning}</p>
-            <div className="auth-logout-actions">
-              <button type="button" ref={cancel} onClick={dismiss}>{t('common.cancel')}</button>
-              <button type="button" onClick={() => {dismiss(); void actions.closeManagedPane(id);}}>{t('pane.close')}</button>
-            </div>
-          </> : <>
-            <button type="button" ref={cancel} onClick={() => {dismiss();void actions.splitPaneAction(id,'h',false);}}><SplitHIcon/>{t('pane.splitH')}</button>
-            <button type="button" onClick={() => {dismiss();void actions.splitPaneAction(id,'v',false);}}><SplitVIcon/>{t('pane.splitV')}</button>
-            {maximize && <>
-              {menu.showMax && <button type="button" onClick={() => {dismiss();maximize();}}><MaximizeIcon restore={maximized}/>{maxLabel}</button>}
-              <button type="button" className="danger" onClick={() => {setMenu({...menu,confirm:true});requestAnimationFrame(() => cancel.current?.focus());}}><XIcon/>{t('pane.close')}</button>
-            </>}
-          </>}
+        <section ref={dialogRef} className="auth-logout-dialog"
+          tabIndex={-1} role="alertdialog" aria-modal="true" aria-label={label}>
+          <h3>{t('pane.close')} · {label}</h3>
+          <p>{warning}</p>
+          <div className="auth-logout-actions">
+            <button type="button" ref={cancel} onClick={dismiss}>{t('common.cancel')}</button>
+            <button type="button" onClick={() => {dismiss(); void actions.closeManagedPane(id);}}>{t('pane.close')}</button>
+          </div>
         </section>
-      </div>
+      </div> : <ActionSheet open management className="pane-menu" title={t('pane.manageTitle')}
+        subtitle={label === t('pane.manage') ? '' : label} onClose={dismiss} actions={[
+          [
+            {key:'split-h',icon:<SplitHIcon/>,label:t('pane.splitH'),onClick:() => {dismiss();void actions.splitPaneAction(id,'h',false);}},
+            {key:'split-v',icon:<SplitVIcon/>,label:t('pane.splitV'),onClick:() => {dismiss();void actions.splitPaneAction(id,'v',false);}},
+          ],
+          ...(maximize && menu.showMax ? [{key:'maximize',icon:<MaximizeIcon restore={maximized}/>,label:maxLabel,
+            onClick:() => {dismiss();maximize();}}] : []),
+          ...(maximize ? [{key:'close',icon:<XIcon/>,label:t('pane.close'),danger:true,
+            onClick:() => setMenu({...menu,confirm:true})}] : []),
+        ]}/>}
     </OverlayPortal>}
   </div>;
   return {toolbar,onContextMenu,hosts};

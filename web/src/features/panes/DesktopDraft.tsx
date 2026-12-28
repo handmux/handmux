@@ -1,3 +1,4 @@
+import { PaneToolButton } from './PaneToolButton.js';
 import {useContext, useImperativeHandle, useMemo, useRef, useState, type MutableRefObject, type PointerEvent} from 'react';
 import { terminalDraftKey } from '../../storage.js';
 import {PaneToolHosts} from './PaneToolHosts.js';
@@ -85,11 +86,11 @@ export function DesktopDraft({dockRef,scope,...dock}: BottomDockProps & {
   const draftKey = terminalDraftKey(scope, dock.pane);
   return <>
     {host && writable && createPortal(
-      <button type="button" className="pane-draft-trigger" title={t(open ? 'dock.input.exitDraft' : 'dock.input.enterDraft')}
+      <PaneToolButton type="button" className="pane-draft-trigger" hint={t(open ? 'dock.kbdHide' : 'dock.kbdShow') + (open ? ' · Esc' : ' · Shift + Enter')}
         aria-label={t(open ? 'dock.kbdHide' : 'dock.kbdShow')} aria-expanded={open} disabled={sending}
         aria-keyshortcuts={open ? 'Escape' : 'Shift+Enter'}
         onPointerDown={event => { if (event.button === 0) event.preventDefault(); }}
-        onClick={() => open ? dismiss(true) : focus()}><KeyboardIcon down={open}/></button>, host)}
+        onClick={() => open ? dismiss(true) : focus()}><KeyboardIcon down={open}/></PaneToolButton>, host)}
     <div className="pane-draft-area" hidden={!open}>
       <div ref={panel} className="pane-draft" style={{
         width:box.width,height:box.height,marginRight:'min('+box.right+'px, max(0px, 100% - '+box.width+'px))',
