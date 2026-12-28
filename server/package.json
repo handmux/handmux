@@ -1,7 +1,7 @@
 {
   "name": "handmux",
   "version": "0.42.0",
-  "description": "Control tmux and Rex (experimental) from your phone browser. Chat with coding agents, review Git diffs and preview sites on your own computer.",
+  "description": "Control tmux and Rex from your phone browser. Chat with coding agents, review Git diffs and preview sites on your own computer.",
   "type": "module",
   "license": "AGPL-3.0-only",
   "author": "yuanyuanzijin",

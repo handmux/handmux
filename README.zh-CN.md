@@ -44,7 +44,7 @@ handmux start
 ## 从哪里接着做？
 
 - **按项目找。** 把同一目录下的 Agent 和终端放在一起，给 Agent 起名、分配职责，随时查看分支和最近提交。
-- **直接进终端。** 手机和电脑共用同一组窗口和分屏，支持 tmux 和 [Rex（实验性）](https://handmux.com/docs#projects)。
+- **直接进终端。** 手机和电脑共用同一组窗口和分屏，支持 tmux 和 [Rex](https://handmux.com/docs#projects)。
 - **找回以前的对话。** 在项目或终端中搜索当前目录下 Codex、Claude Code、CodeBuddy 或 Pi 的历史对话，选中后接着聊。
 
 ## 手机上能做什么？

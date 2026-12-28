@@ -430,7 +430,7 @@ export default {
   'restore.retry': 'Retry with `{command}` after fixing the reported cause.',
 
   // help
-  'help.body': `handmux — control tmux and Rex (experimental) from your phone
+  'help.body': `handmux — control tmux and Rex from your phone
 
   handmux start            run it (defaults to LAN-only; no config needed)
   handmux open <session>   attach a tmux session, creating it if missing — incl. ones made on the phone

@@ -429,7 +429,7 @@ export default {
   'restore.retry': '修复上面报告的原因后，运行 `{command}` 重试。',
 
   // help
-  'help.body': `handmux —— 用手机操作 tmux 和 Rex（实验性）终端
+  'help.body': `handmux —— 用手机操作 tmux 和 Rex 终端
 
   handmux start            直接运行(默认仅局域网;无需配置)
   handmux open <会话名>     接入 tmux 会话,不存在则新建——手机上建的也能一键接管

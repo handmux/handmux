@@ -44,7 +44,7 @@ Keep the token private and approve only your own devices. [Connection and author
 ## Where do you want to pick up?
 
 - **Open a project.** Group agents and terminals by directory, assign names and roles, and check the branch and recent commits.
-- **Go straight to the terminal.** Use the same windows and panes on both devices with tmux or [experimental Rex support](https://handmux.com/docs#projects).
+- **Go straight to the terminal.** Use the same windows and panes on both devices with tmux or [Rex](https://handmux.com/docs#projects).
 - **Return to a conversation.** From either view, search the current directory’s Codex, Claude Code, CodeBuddy or Pi history and continue a previous conversation.
 
 ## What can you do from your phone?

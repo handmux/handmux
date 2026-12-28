@@ -1,7 +1,7 @@
 {
   "name": "handmux",
   "short_name": "handmux",
-  "description": "Use tmux and Rex (experimental) on your computer from your phone.",
+  "description": "Use tmux and Rex on your computer from your phone.",
   "lang": "en",
   "start_url": ".",
   "scope": ".",

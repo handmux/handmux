@@ -115,7 +115,7 @@ export function unitFor({ args, pathEnv, environment }: {
     .map(([key, value]) => `Environment=${JSON.stringify(`${key}=${value}`)}`)
     .join('\n');
   return `[Unit]
-Description=handmux — control tmux and Rex (experimental) from your phone
+Description=handmux — control tmux and Rex from your phone
 After=network-online.target
 
 [Service]
