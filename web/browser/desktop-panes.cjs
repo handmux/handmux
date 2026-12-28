@@ -171,7 +171,7 @@ async function check(engine, files, device = 'desktop') {
           const cell=document.querySelector('.desktop-cell[data-pane="'+id+'"]');
           const controls=cell.querySelectorAll('.pane-tools,.term-pager');
           return controls.length && [...controls].every(el=>getComputedStyle(el).opacity===opacity);
-        },{id:await pane.getAttribute('data-pane'),opacity:pane===selected?'1':'0.3'});
+        },{id:await pane.getAttribute('data-pane'),opacity:pane===selected?'1':'0.65'});
       }
     };
     await b.locator('.term-pager-handle').waitFor();
