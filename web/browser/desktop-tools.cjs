@@ -19,7 +19,7 @@ async function checkPointerFeedback(browser, css) {
   for (const [device,width] of [['mobile',390],['tablet',1100],['desktop',1280]]) {
     const touch = device !== 'desktop';
     const page = await browser.newPage({hasTouch:touch, isMobile:touch, viewport:{width,height:820}});
-    await page.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1">
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
       <div class="app ${width>=1024?'desktop-layout':''}" data-chat-tone="light" data-device="${device}">
         <header class="topbar"><button class="session-name">Project</button><button class="topbar-icon">Git</button></header>
         <div class="settings-page" style="position:static">
@@ -27,26 +27,43 @@ async function checkPointerFeedback(browser, css) {
           <button class="settings-page-row">Settings</button>
         </div>
         <button class="inbox-row">Inbox</button>
+        <div class="cc-quick"><button class="quick-cmd quick-cmd-plain">Continue</button></div>
+        <div role="button" tabindex="0">Details</div>
       </div>
       <div class="overlay-layer chat-tone-surface" data-chat-tone="light">
         <div class="settings-card"><button class="sheet-action">Move</button><button class="fontbtn">Retry</button></div>
       </div>`);
     await page.addStyleTag({content:css});
+    if (touch) {
+      // The native tap overlay is painted separately from the CSS background.
+      await page.evaluate(() => {
+        document.addEventListener('touchstart', ({target}) => {
+          target.dataset.tapColor = getComputedStyle(target).webkitTapHighlightColor;
+        }, {capture:true, passive:true});
+      });
+    }
     const background = el => getComputedStyle(el).backgroundColor;
     const selectors = ['.session-name','.topbar-icon','.settings-page-row','.inbox-row','.sheet-action','.fontbtn'];
     if (device !== 'mobile') selectors.push('.settings-index button');
+    if (touch) selectors.push('.quick-cmd','[role=button]');
     for (const selector of selectors) {
       const control = page.locator(selector);
       const before = await control.evaluate(background);
       if (touch) {
         await control.tap();
-        assert.equal(await control.evaluate(background),before,device+' retained a highlight on '+selector);
+        assert.equal(await control.getAttribute('data-tap-color'),'rgba(0, 0, 0, 0)',device+' native tap flash on '+selector);
+        // Chromium can keep painting pressed styles briefly after touchend.
+        await page.waitForFunction(({selector,before}) =>
+          getComputedStyle(document.querySelector(selector)).backgroundColor === before,
+          {selector,before}, {timeout:1500});
       } else {
         await control.hover();
         assert.notEqual(await control.evaluate(background),before,'missing mouse hover on '+selector);
       }
     }
     const tool = page.locator('.topbar-icon');
+    const cursor = await tool.evaluate(el=>getComputedStyle(el).cursor);
+    assert.equal(cursor === 'pointer',!touch,'only mouse-capable devices need the pointer cursor');
     const idle = await tool.evaluate(background);
     await tool.evaluate(el => el.setAttribute('aria-pressed','true'));
     assert.notEqual(await tool.evaluate(background),idle,'selected tool must stay highlighted');
