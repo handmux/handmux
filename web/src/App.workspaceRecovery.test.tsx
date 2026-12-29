@@ -2587,12 +2587,12 @@ describe('App management dimensions', () => {
     await flush();
     fireEvent.click(requiredElement(document, '.drawer-add-session'));
     await flush();
-    const binder = within(screen.getByRole('dialog', { name: '添加独立会话' }));
+    const binder = within(screen.getByRole('dialog', { name: '添加终端会话' }));
     fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
     fireEvent.change(binder.getByLabelText('终端名称'), { target: { value: added.name } });
     fireEvent.click(binder.getByRole('button', { name: '新建并打开' }));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '添加独立会话' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '添加终端会话' })).toBeNull();
     expect(getBoundSessions()).toContain(added.name);
     expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('终端已创建');
   });
@@ -4488,7 +4488,7 @@ describe('App workspace recovery', () => {
     expect(api.getSessionTopology).toHaveBeenCalledWith(['$10'], { fresh: true });
     expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
     expect(container.querySelector('.settings-page')).toBeNull();
-    expect(screen.queryByRole('dialog', { name: '添加独立会话' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '添加终端会话' })).toBeNull();
     expect(terminalProps().pane).toBe('%11');
   });
 
@@ -7716,7 +7716,7 @@ it.each([true, false])('creates a Rex session in the original binding sheet and 
   await flush();
   fireEvent.click(requiredElement(document, '.drawer-add-session'));
   await flush();
-  const binder = within(screen.getByRole('dialog', { name: '添加独立会话' }));
+  const binder = within(screen.getByRole('dialog', { name: '添加终端会话' }));
   fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
   fireEvent.click(binder.getByRole('button', { name: 'Rex' }));
   fireEvent.change(binder.getByLabelText('终端名称'), { target: { value: 'shared' } });
@@ -7730,7 +7730,7 @@ it.each([true, false])('creates a Rex session in the original binding sheet and 
   expect(terminalProps().writeEnabled).toBe(true);
   expect(getBoundSessions()).toEqual(['shared', binding]);
   expect(decodeURIComponent(location.hash)).toContain(binding);
-  expect(screen.queryByRole('dialog', { name: '添加独立会话' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '添加终端会话' })).toBeNull();
 });
 
 it('refreshes Rex availability when reopening the existing binding sheet', async () => {
@@ -7747,7 +7747,7 @@ it('refreshes Rex availability when reopening the existing binding sheet', async
   const openNewSessionForm = async () => {
     fireEvent.click(requiredElement(document, '.drawer-add-session'));
     await flush();
-    const binder = within(screen.getByRole('dialog', { name: '添加独立会话' }));
+    const binder = within(screen.getByRole('dialog', { name: '添加终端会话' }));
     fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
     return binder;
   };

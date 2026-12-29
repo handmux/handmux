@@ -376,7 +376,7 @@ async function check(engine, files, device = 'desktop') {
         document.querySelector('.app > .topbar').getBoundingClientRect().left===w,width);
       assert.equal(await sidebar.getAttribute('aria-valuenow'),String(width));
     };
-    assert.equal(await page.locator('.drawer-add-session').innerText(),'添加独立会话');
+    assert.equal(await page.locator('.drawer-add-session').innerText(),'添加终端会话');
     await checkSidebar(310);
     await sidebar.hover();
     await page.mouse.down();

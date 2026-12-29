@@ -1339,7 +1339,7 @@ describe('Unified navigation', () => {
     await render(props);
     expect(container.querySelector('.project-root-switch')).toBeNull();
     const headings = () => [...container.querySelectorAll('.drawer-section-heading')].map(node=>node.textContent);
-    expect(headings()).toEqual(['项目1','独立会话1']);
+    expect(headings()).toEqual(['项目1','终端会话1']);
     const home = container.querySelector('[data-project-id] .session-section-new');
     const row = container.querySelector('[data-window-id="@1"]');
     expect(home.getAttribute('aria-current')).toBeNull();
@@ -1369,7 +1369,7 @@ describe('Unified navigation', () => {
     await render({});
     const [projects, sessions] = container.querySelectorAll('.drawer-section-heading button');
     expect(projects.textContent).toBe('项目1');
-    expect(sessions.textContent).toBe('独立会话2');
+    expect(sessions.textContent).toBe('终端会话2');
     await act(async () => projects.click());
     expect(projects.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-project-id]')).toBeNull();
@@ -1406,7 +1406,7 @@ describe('Unified navigation', () => {
     expect(getSessions).not.toHaveBeenCalled();
     expect(listProjects).not.toHaveBeenCalled();
     await render({bound:['main']});
-    expect(container.querySelector('.drawer-section-heading').textContent).toBe('独立会话1');
+    expect(container.querySelector('.drawer-section-heading').textContent).toBe('终端会话1');
     expect(container.querySelectorAll('[role=tree]')).toHaveLength(1);
     await act(async()=>container.querySelector('.drawer-add-project').click());
     expect(listProjects).toHaveBeenCalledTimes(1);

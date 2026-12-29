@@ -509,7 +509,7 @@ export default {
   'tools.resize': '调整工具栏宽度',
   'drawer.pin': '固定侧栏',
   'drawer.unpin': '收起侧栏',
-  'drawer.standaloneSessions': '独立会话',
+  'drawer.standaloneSessions': '终端会话',
   'drawer.title': '项目与会话',
   'drawer.sessionWindowTitle': '会话与窗口',
   'drawer.empty': '还没有项目或会话',
@@ -517,7 +517,7 @@ export default {
   'drawer.paneSwitcher': '切换分屏',
   'drawer.unbind': '从本机移除',
   'drawer.resize': '调整左侧栏宽度',
-  'drawer.bind': '添加独立会话',
+  'drawer.bind': '添加终端会话',
   'drawer.logout': '退出登录',
   'windowbar.newWindow': '新建窗口',
 
@@ -566,7 +566,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '新建终端',
   'bind.createAgent': '新建 Agent',
-  'bind.title': '添加独立会话',
+  'bind.title': '添加终端会话',
   'bind.agentName': '名称',
   'bind.sessionName': '终端名称',
   'bind.pickSession': '选择要添加到本机的终端',

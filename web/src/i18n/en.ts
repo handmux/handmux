@@ -512,7 +512,7 @@ export default {
   'tools.resize': 'Resize tool panel',
   'drawer.pin': 'Pin sidebar',
   'drawer.unpin': 'Collapse sidebar',
-  'drawer.standaloneSessions': 'Standalone sessions',
+  'drawer.standaloneSessions': 'Terminal sessions',
   'drawer.title': 'Projects and sessions',
   'drawer.sessionWindowTitle': 'Sessions & windows',
   'drawer.empty': 'No projects or sessions yet',
@@ -520,7 +520,7 @@ export default {
   'drawer.paneSwitcher': 'Switch split',
   'drawer.unbind': 'Remove from this device',
   'drawer.resize': 'Resize sidebar',
-  'drawer.bind': 'Add standalone session',
+  'drawer.bind': 'Add terminal session',
   'drawer.logout': 'Log out',
   'windowbar.newWindow': 'New window',
 
@@ -569,7 +569,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': 'New terminal',
   'bind.createAgent': 'New Agent',
-  'bind.title': 'Add standalone session',
+  'bind.title': 'Add terminal session',
   'bind.agentName': 'Name',
   'bind.sessionName': 'Terminal name',
   'bind.pickSession': 'Choose a terminal to add to this device',
