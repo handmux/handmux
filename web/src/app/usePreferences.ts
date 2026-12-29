@@ -1,5 +1,5 @@
-import { useState, useCallback } from 'react';
-import { getChatTone, setChatTone, getConversationFontSize, setConversationFontSize,
+import { useState, useCallback, useLayoutEffect } from 'react';
+import { getChatTone, setChatTone, getTerminalClassic, setTerminalClassic, getConversationFontSize, setConversationFontSize,
   getAgentConversationEnabled } from '../storage.js';
 import type { ChatTone, ConversationFontSize } from '../storage.js';
 import { detectDevice, getDeviceMode } from '../desktopInput.js';
@@ -15,7 +15,20 @@ export function usePreferences() {
   const [snapshotInterval, setSnapshotIntervalState] = useState(getSnapshotInterval);
   const terminalStream = typeof window !== 'undefined'
     && terminalStreamEnabled(window.location, terminalTransport);
-  const [chatTone, setChatToneState] = useState(getChatTone); // 对话-lens colour tone (persisted); default 深墨
+  const [chatTone, setChatToneState] = useState(getChatTone);
+  const [terminalClassic, setTerminalClassicState] = useState(getTerminalClassic);
+  const pickTerminalClassic = (enabled: boolean) => {
+    setTerminalClassic(enabled);
+    setTerminalClassicState(enabled);
+  };
+  useLayoutEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const app = document.querySelector('.app');
+    if (!meta || !app) return;
+    const original = meta.content;
+    meta.content = getComputedStyle(app).getPropertyValue('--caption-color').trim() || original;
+    return () => { meta.content = original; };
+  }, [chatTone]);
   const pickChatTone = (tone: ChatTone) => { setChatTone(tone); setChatToneState(tone); };
   const [conversationFontSize, setConversationFontSizeState] = useState(getConversationFontSize);
   const pickConversationFontSize = (size: ConversationFontSize): void => {
@@ -36,7 +49,7 @@ export function usePreferences() {
   return {
     device, isAgentConversationEnabled, detectedDevice, setDeviceModeState,
     conversationEnabledByAgent, setConversationEnabledByAgent, desktopInput, conversationFontSize,
-    terminalStream, snapshotInterval, chatTone, pickChatTone, pickConversationFontSize, deviceMode,
+    terminalStream, snapshotInterval, chatTone, pickChatTone, terminalClassic, pickTerminalClassic, pickConversationFontSize, deviceMode,
     terminalTransport, chooseTerminalTransport, chooseSnapshotInterval,
   };
 }

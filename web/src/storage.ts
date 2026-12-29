@@ -63,7 +63,8 @@ const BROWSER_COLLAPSE_KEY = 'tw_browse_collapse'; // '1' = the listing collapse
 const PREVIEW_DIR_KEY = 'tw_preview_dir';   // { [windowId]: absPath } — last static-preview dir per window
 const CHAT_DRAFT_KEY = 'tw_chat_draft';     // the chat composer's unsent text — survives an app exit/kill
 const DOCK_MODE_KEY = 'tw_dock_mode_v1';    // { [paneId]: 'command' | 'agent' } — explicit terminal dock page per pane
-const CHAT_TONE_KEY = 'tw_chat_tone';       // the 对话-lens colour tone the user picked (ink | light | dusk)
+const CHAT_TONE_KEY = 'tw_chat_tone'; // Preserve the existing choice when upgrading from chat-only themes.
+const TERMINAL_CLASSIC_KEY = 'tw_terminal_classic';
 const VOICE_FILLER_FILTER_KEY = 'tw_voice_filler_filter'; // browser-local low / medium / high preference
 const AGENT_CONVERSATION_ENABLED_KEY = 'tw_agent_conversation_enabled_v1';
 const AGENT_USAGE_ENABLED_KEY = 'tw_agent_usage_enabled_v1';
@@ -605,10 +606,8 @@ export const setConversationFontSize = (size: number): void => {
   else localStorage.setItem(CONVERSATION_FONT_SIZE_KEY, String(size));
 };
 
-// 对话-lens colour tone — a user preference (default 暖夜/dusk). Applied as `data-chat-tone` on `.app`,
-// consumed by the `--ct-*` token blocks in styles.css. All three tones are warm (see styles.css). Unknown/
-// absent → the default tone.
-export const CHAT_TONES = ['dusk', 'ink', 'light'] as const;
+// Shared appearance, retaining the original key and default for existing devices.
+export const CHAT_TONES = ['classic', 'dusk', 'ink', 'light'] as const;
 export type ChatTone = typeof CHAT_TONES[number];
 const isChatTone = (value: unknown): value is ChatTone => (
   typeof value === 'string' && (CHAT_TONES as readonly string[]).includes(value)
@@ -619,6 +618,12 @@ export const getChatTone = (): ChatTone => {
 };
 export const setChatTone = (tone: ChatTone): void => {
   if (isChatTone(tone)) localStorage.setItem(CHAT_TONE_KEY, tone);
+};
+
+export const getTerminalClassic = () => localStorage.getItem(TERMINAL_CLASSIC_KEY) === '1';
+export const setTerminalClassic = (enabled: boolean) => {
+  if (enabled) localStorage.setItem(TERMINAL_CLASSIC_KEY, '1');
+  else localStorage.removeItem(TERMINAL_CLASSIC_KEY);
 };
 
 export const VOICE_FILLER_FILTER_LEVELS = ['low', 'medium', 'high'] as const;

@@ -255,6 +255,13 @@ export default {
   'token.title': '需要存取 Token',
   'token.placeholder': '貼上 HANDMUX_TOKEN',
 
+  'settings.chat_tone': '外觀主題',
+  'settings.chat_tone_classic': '經典深色',
+  'settings.chat_tone_dusk': '暖夜',
+  'settings.chat_tone_ink': '暖金',
+  'settings.chat_tone_light': '暖黃',
+  'settings.terminal_classic': '終端機一律使用經典深色',
+  'settings.chat_tone_hint': '關閉後，終端機會跟隨外觀主題。',
   'settings.language': '語言 Language',
   'settings.browserDefaultMode': '網頁預設開啟方式',
   'settings.browserDefaultModeHint': '用於網址列新分頁，以及未儲存開啟方式的歷史記錄。',

@@ -1,3 +1,4 @@
+import { TerminalToneContext } from './terminalTheme.js';
 import { ShareDestination } from './features/files/ShareDestination.js';
 import { useDesktopGridMode } from './features/panes/DesktopGrid.js';
 import { IdeaEntry } from './features/ideas/IdeaButton.js';
@@ -186,6 +187,7 @@ function AppContent() {
   const { agentDiscovery } = discoveryState;
   const { inset } = viewport;
   const { chatTone, device } = preferences;
+  const terminalTone = preferences.terminalClassic ? 'classic' : chatTone;
   const { rootView } = workspace;
   const { activeTool, toolExpanded, resources } = toolsHost;
   const { inputHandlers } = input;
@@ -197,9 +199,10 @@ function AppContent() {
     // terminal bottom meet above the keyboard; transform prevents iOS from undoing that lift.
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
+    <TerminalToneContext.Provider value={terminalTone}>
     <OverlayProvider keyboardInset={inset} chatTone={chatTone} className={rootView === 'project' ? 'project-ui' : ''}>
       <div className={`app${layout.wide ? ' desktop-layout' : ''}${rootView === 'project' ? ' project-ui' : ''}`} data-chat-tone={chatTone}
-        data-device={device} data-split={layout.tools || undefined}
+        data-terminal-tone={terminalTone} data-device={device} data-split={layout.tools || undefined}
         data-sidebar={layout.mode}
         data-tool={activeTool} data-tool-expanded={toolExpanded || undefined}
         {...inputHandlers}
@@ -250,6 +253,7 @@ function AppContent() {
       </IdeaEntry.Provider>
       </div>
     </OverlayProvider>
+    </TerminalToneContext.Provider>
     </AgentCatalogProvider>
   );
 }

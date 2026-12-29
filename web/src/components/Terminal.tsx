@@ -1,6 +1,6 @@
 import { useToast } from '../overlays/Toast.js';
 import { t } from '../i18n';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { IDecoration, IMarker, Terminal as XTerm } from '@xterm/xterm';
 import { getHistory, sendKeys, sendTerminalClick, UnauthorizedError } from '../api.js';
 import { authHandled } from '../authGuard.js';
@@ -29,6 +29,7 @@ import type { TerminalSeedMessage } from '../terminalStreamProtocol.js';
 import { isRexPaneAddress } from '../terminalSessions.js';
 import TerminalOverlays from './TerminalOverlays.jsx';
 import type {TerminalOverlaysProps} from './TerminalOverlays.jsx';
+import { TerminalToneContext, terminalAppearance } from '../terminalTheme.js';
 import { openXterm } from '../terminalXterm.js';
 import type { TerminalDocLinkHandler } from '../terminalXterm.js';
 import { createTerminalSelectionController } from '../terminalSelectionController.js';
@@ -151,6 +152,11 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const writableRef = useRef(readEnabled && writeEnabled); writableRef.current = readEnabled && writeEnabled;
   const elRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const tone = useContext(TerminalToneContext);
+  // Recolour the visible renderer in place. Never recreate the input or transport for a theme change.
+  useLayoutEffect(() => {
+    if (termRef.current) Object.assign(termRef.current.options, terminalAppearance(tone));
+  }, [tone]);
   const liveHostRef = useRef<HTMLDivElement | null>(null);
   const hasFrameRef = useRef(false);
   const presentedFrameRef = useRef(false);
@@ -404,6 +410,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setAltScreen(false);
     const { term, forwardPageKey, dispose } = openXterm({
       host: liveHost,
+      tone,
       desktop,
       autoFocusInput: autoFocusInput && writableRef.current,
       fontSize: fontRef.current ?? 14,
@@ -2067,7 +2074,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   };
 
   return (
-    <div className="terminal-wrap">
+    <div className="terminal-wrap" style={{ backgroundColor: terminalAppearance(tone).theme.background }}>
       <div
         ref={elRef}
         className={`terminal${ready ? '' : ' terminal--loading'}${desktop ? ' desktop-input' : ''}${xOverflow ? ' terminal--x-overflow' : ''}${yOverflow ? ' terminal--y-overflow' : ''}${connectionInfo.mode === 'live' ? ' terminal--stream' : ''}`}

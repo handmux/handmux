@@ -3231,6 +3231,33 @@ describe('App management dimensions', () => {
     expect(terminal.focusInput).toHaveBeenCalledOnce();
   });
 
+  it('preserves the saved theme and keeps the terminal override independent of appearance', async () => {
+    localStorage.setItem('tw_chat_tone','ink');
+    const view = await renderManagedSession();
+    const app = requiredElement(view.container, '.app');
+    const check = (tone: string, terminal = tone) => {
+      expect(app.dataset.chatTone).toBe(tone);
+      expect(app.dataset.terminalTone).toBe(terminal);
+      expect(localStorage.getItem('tw_chat_tone')).toBe(tone);
+    };
+    check('ink');
+    fireEvent.click(requiredElement(app,'.drawer-settings'));
+    await flush();
+    fireEvent.click(screen.getByRole('button',{name:/外观主题/}));
+    const group = within(screen.getByRole('group',{name:'外观主题'}));
+    expect(group.getAllByRole('button')).toHaveLength(4);
+    const toggle = screen.getByRole('checkbox',{name:'终端始终使用经典深色'});
+    fireEvent.click(toggle);
+    expect(localStorage.getItem('tw_terminal_classic')).toBe('1');
+    fireEvent.click(group.getByRole('button',{name:'暖黄'}));
+    check('light','classic');
+    fireEvent.click(toggle);
+    check('light');
+    expect(localStorage.getItem('tw_terminal_classic')).toBeNull();
+    fireEvent.click(group.getByRole('button',{name:'经典深色'}));
+    check('classic');
+  });
+
   it('switches input and layout together without changing the selected terminal', async () => {
     vi.stubGlobal('matchMedia', (query:string) => Object.assign(new EventTarget(), {
       matches: query === '(min-width: 1024px)' || query === '(min-width: 735px)',

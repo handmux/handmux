@@ -2184,21 +2184,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .cmd-dd-opt:active { background: #3a3a3c; }
 .cmd-dd-opt svg { width: 16px; height: 16px; }
 
-/* Ideas and schedules share the app's dark sheet palette. Schedule submenus and
-   confirmations are portal siblings, so scope the tokens to those layers too. */
-.standard-tool-panel, .scheduled-overlay-layer, .scheduled-confirm-layer {
-  color-scheme: only dark;
-  --ct-overlay: #232427;
-  --ct-ink: #f2f2f7;
-  --ct-muted: #aaaeb8;
-  --ct-line: #3a3b40;
-  --ct-chip: #303136;
-  --ct-chip-2: #1b1c1f;
-  --ct-chip-line: #62636a;
-  --ct-accent: #70b5ff;
-  --ct-err-ink: #ff817a;
-  --ct-err-bg: rgba(255,69,58,.14);
-}
 .standard-tool-panel:is(.idea-panel, .scheduled-sheet) {
   position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px);
   display: flex; flex-direction: column; margin-inline: auto; max-width: 540px;
@@ -3828,17 +3813,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .push-inbox-detail-text { color: #c9d5e1; white-space: pre-wrap; word-break: break-word; line-height: 1.55; font-size: 14px; }
 .push-inbox-openurl { display: inline-block; margin-top: 22px; text-decoration: none; }
 
-/* ── Conversation Timeline (对话镜头) ─────────────────────────────────────
-   Read-projection of the pane's Claude session: bubbles + collapsed tool chips + a gate card pinned
-   above the separately mounted composer. The Timeline itself owns no input controls.
-   This app is dark-themed throughout (no light-mode media query anywhere in this file), so these follow
-   the same palette as the rest of the sheet chrome rather than inventing a light variant. */
-/* ============================================================================
-   对话-lens colour tones. The chat lens is skinned entirely through these --ct-* tokens so the whole
-   surface (bubbles, activity chips, gate, composer) recolours from one place and the user can pick a
-   tone in Settings. All three tones are WARM (the brand's amber/gold family, cf. the landing page:
-   olive-black #0a0b09 · cream #ece6d4 · amber #ffb454). Default = 暖夜 (dusk) on `.app`; `data-chat-tone`
-   overrides it. Tools, terminal and application chrome retain their own palette.
+/* Shared appearance tokens for the app and portal surfaces. Keep the existing
+   data-chat-tone attribute and saved preference across upgrades.
    ---- 暖夜 dusk (DEFAULT — warm dark) ----
    Refined palette (对标 Bear/Things/Raycast 暖夜档): the base is a deep warm charcoal with a whisper of
    red, NOT a muddy brown; ink is a warm white; surfaces are SOLID warm greys that layer by lightness
@@ -3854,6 +3830,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
   --ct-accent:#f4a84c; --ct-bar:#1b150c; --ct-field:#120d07; --ct-field-line:#3a2f1e;
   --ct-code-bg:#0f0b06; --ct-line:#2a2115;
   --ct-err-bg:rgba(255,120,90,.16); --ct-err-ink:#ff9a80;
+}
+/* Classic matches the original charcoal terminal and blue controls. */
+.app[data-chat-tone="classic"], .chat-tone-surface[data-chat-tone="classic"] {
+  --ct-bg:#1a1b1e; --ct-ink:#f2f2f7; --ct-muted:#aaaeb8;
+  --ct-me-bg:linear-gradient(180deg,#294767,#233c55); --ct-me-ink:#f2f7ff;
+  --ct-chip:#303136; --ct-chip-2:#383b42; --ct-chip-line:#494b52;
+  --ct-chip-ink:#c7ced8; --ct-body:#232427; --ct-overlay:#232427;
+  --ct-accent:#70b5ff; --ct-bar:#242529; --ct-field:#1b1c1f; --ct-field-line:#41444b;
+  --ct-code-bg:#141519; --ct-line:#3a3b40;
+  --ct-err-bg:rgba(255,69,58,.14); --ct-err-ink:#ff817a;
 }
 /* ---- 暖金 ink (the LANDING brand: warm olive-black + cream + golden bubble) ---- */
 .app[data-chat-tone="ink"], .chat-tone-surface[data-chat-tone="ink"] {

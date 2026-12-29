@@ -1,4 +1,6 @@
 import React from 'react';
+import { TerminalToneContext } from '../src/terminalTheme.js';
+import type { ChatTone } from '../src/storage.js';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Terminal as XTerm } from '@xterm/xterm';
@@ -89,6 +91,45 @@ const start = async () => {
     await harness.callbacks!.onReady!({ type: 'ready', cur: { row: 22, col: 2, vis: true } });
   });
 };
+
+describe('terminal colour preferences', () => {
+  it.each([false, true])('updates a mounted xterm without replacing ANSI cells, input or transport (stream=%s)', async stream => {
+    const pane = (tone: ChatTone) => <TerminalToneContext.Provider value={tone}>
+      <Terminal pane="%theme" desktop stream={stream} snapshotIntervalMs={60000} />
+    </TerminalToneContext.Provider>;
+    const line = '\x1b[31mred\x1b[0m';
+    if (!stream) harness.getHistory.mockResolvedValueOnce({
+      ansi: line + '\n', width:80, height:24, alt:true, cur:{row:0,col:3,vis:true},
+    });
+    const view = render(pane('dusk'));
+    if (stream) {
+      await start();
+      await feed('\x1b[1;1H' + line);
+    }
+    const term = harness.term!;
+    await waitFor(() => expect(term.buffer.active.getLine(0)?.getCell(0)?.getFgColor()).toBe(1));
+    expect(term.options.theme?.background).toBe('#151109');
+    const input = view.container.querySelector('.xterm-helper-textarea');
+    expect(input).toBeTruthy();
+    const viewport = view.container.querySelector<HTMLElement>('.xterm-viewport')!;
+    const wrap = view.container.querySelector<HTMLElement>('.terminal-wrap')!;
+    const connection = harness.callbacks;
+    const reads = harness.getHistory.mock.calls.length;
+    act(() => term.select(0, 0, 3));
+    for (const [tone, background] of [['light','#f4efe1'],['ink','#0e0f0b'],['classic','#1a1b1e']] as const) {
+      view.rerender(pane(tone));
+      expect(harness.term).toBe(term);
+      expect(term.options.theme?.background).toBe(background);
+      expect(viewport.style.backgroundColor).toBe(wrap.style.backgroundColor);
+      expect(term.options.minimumContrastRatio).toBe(tone === 'light' ? 4.5 : 1);
+      expect(term.buffer.active.getLine(0)?.getCell(0)?.getFgColor()).toBe(1);
+      expect(term.getSelection()).toBe('red');
+      expect(view.container.querySelector('.xterm-helper-textarea')).toBe(input);
+      expect(harness.callbacks).toBe(connection);
+      expect(harness.getHistory).toHaveBeenCalledTimes(reads);
+    }
+  });
+});
 
 describe('live full-screen Locate with the real xterm renderer', () => {
   it('preserves Rex full-screen rows and the scrolled position across live paints in a short viewport', async () => {

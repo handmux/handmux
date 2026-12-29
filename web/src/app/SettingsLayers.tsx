@@ -30,7 +30,7 @@ interface Inputs {
     'recovery' | 'recoveryDialogOpen' | 'openRecovery'
   >;
   preferences: Pick<ReturnType<typeof usePreferences>,
-    'chatTone' | 'pickChatTone' | 'conversationFontSize' | 'pickConversationFontSize'
+    'chatTone' | 'pickChatTone' | 'terminalClassic' | 'pickTerminalClassic' | 'conversationFontSize' | 'pickConversationFontSize'
     | 'detectedDevice' | 'deviceMode' | 'terminalTransport' | 'chooseTerminalTransport'
     | 'snapshotInterval' | 'chooseSnapshotInterval'
   >;
@@ -78,6 +78,8 @@ export function SettingsLayers({ settings, authentication, access, account, work
         onOpenRecovery={(event) => openRecovery(event.currentTarget)}
         chatTone={chatTone}
         onChatTone={pickChatTone}
+        terminalClassic={preferences.terminalClassic}
+        onTerminalClassic={preferences.pickTerminalClassic}
         conversationFontSize={conversationFontSize}
         onConversationFontSize={pickConversationFontSize}
         conversationAgents={conversationAgents}

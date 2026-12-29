@@ -55,7 +55,7 @@ async function check(engine, files, device = 'desktop') {
       const {pathname:path,origin}=new URL(request.url());
       if(origin!=='https://fixture.test') return route.abort();
       if(path==='/')return route.fulfill({contentType:'text/html',body:
-        '<link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>'});
+        '<meta name="theme-color" content="#1a1b1e"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>'});
       if(path==='/api/windows/transfer'){
         transfers.push(request.postDataJSON());
         transferred=true;
@@ -77,6 +77,7 @@ async function check(engine, files, device = 'desktop') {
     await page.addInitScript(mode=>{
       localStorage.setItem('tw_keyboard_mode',mode);
       localStorage.setItem('tw_lang','zh');
+      if(mode!=='desktop') localStorage.setItem('tw_chat_tone','light');
       localStorage.setItem('tw_bound','["isolated","destination"]');
       // Use xterm's DOM renderer to verify actual output without screenshot heuristics.
       const context=HTMLCanvasElement.prototype.getContext;
@@ -92,6 +93,7 @@ async function check(engine, files, device = 'desktop') {
       assert.equal(await page.locator('.drawer-bind-footer .drawer-add-session').innerText(),'添加终端会话');
       assert.equal(await page.locator('.drawer-group-add').count(),0);
       await item.locator('.session-window-menu').tap();
+      assert.equal(await page.locator('.management-sheet').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(239, 230, 210)');
       const open=page.locator('.window-transfer-open');
       await open.tap();
       const destination=page.locator('.window-transfer-target');
@@ -410,6 +412,48 @@ async function check(engine, files, device = 'desktop') {
     await sidebar.dblclick();
     await checkSidebar(310);
     assert.equal(await page.evaluate(()=>localStorage.getItem('tw_desktop_sidebar_width')),null);
+    // Recolour an already open conversation and terminal without replacing the editor.
+    await page.locator('.drawer-settings').click();
+    await page.getByRole('button',{name:/外观主题/}).click();
+    const themes=page.getByRole('group',{name:'外观主题'});
+    const bg=locator=>locator.evaluate(node=>getComputedStyle(node).backgroundColor);
+    const canvas=b.locator('.terminal-wrap');
+    const terminalNode=await b.locator('.xterm-helper-textarea').elementHandle();
+    for(const [name,tone,base,bar] of [
+      ['经典深色','classic','26, 27, 30','36, 37, 41'],
+      ['暖金','ink','14, 15, 11','21, 22, 15'],
+      ['暖夜','dusk','21, 17, 9','27, 21, 12'],
+      ['暖黄','light','244, 239, 225','236, 227, 208'],
+    ]) {
+      await themes.getByRole('button',{name}).click();
+      await page.locator('.app[data-chat-tone="'+tone+'"]').waitFor();
+      assert.equal(await bg(canvas),'rgb('+base+')');
+      assert.equal(await bg(a.locator('.chat-view')),'rgb('+base+')');
+      assert.equal(await bg(page.locator('.app > .topbar')),'rgb('+bar+')');
+      if(tone!=='classic') assert.equal(await bg(page.locator('#session-drawer')),'rgb('+bar+')');
+      assert.equal(await page.evaluate(()=>localStorage.getItem('tw_chat_tone')),tone);
+    }
+    assert.equal(await page.locator('meta[name=theme-color]').getAttribute('content'),'#ece3d0');
+    await page.locator('.theme-terminal-option label').click();
+    assert.equal(await bg(canvas),'rgb(26, 27, 30)');
+    assert.equal(await bg(a.locator('.chat-view')),'rgb(244, 239, 225)');
+    assert.ok(await terminalNode.evaluate(el=>el.isConnected));
+    const textColor=locator=>locator.evaluate(node=>getComputedStyle(node).color);
+    await page.locator('.settings-page-back:not(.settings-dismiss)').click();
+    await page.getByRole('button',{name:/终端字体大小/}).click();
+    assert.equal(await textColor(page.locator('.settings-font-value')),'rgb(44, 42, 32)');
+    await page.locator('.settings-dismiss').click();
+    await section.hover();
+    await add.click();
+    const create=page.locator('.bind-session-create').first();
+    assert.equal(await bg(create),'rgb(255, 253, 246)');
+    assert.equal(await textColor(create),'rgb(44, 42, 32)');
+    await page.locator('.creation-sheet .settings-close').click();
+    await b.locator('.pane-more').click();
+    await checkModal();
+    assert.equal(await bg(page.locator('.management-sheet')),'rgb(239, 230, 210)');
+    assert.equal(await page.locator('.management-sheet .settings-title').evaluate(el=>getComputedStyle(el).color),'rgb(44, 42, 32)');
+    await page.keyboard.press('Escape');
     // A browser tab has no native PWA controls. Exercise the overlay CSS with a reserved right inset.
     await page.evaluate(()=>{
       const bar=document.querySelector('.desktop-layout > .topbar');
@@ -439,6 +483,8 @@ async function main(){
       import App from './src/App.tsx';
       import './src/styles.css';
       import './src/desktopLayout.css';
+      import './src/shellTheme.css';
+      import './src/overlays/appearance.css';
       applyAuthStatus({ mode:'trusted-device',authenticated:true,currentDeviceId:null,tokenEnabled:true,serverTime:Date.now() });
       createRoot(document.getElementById('root')).render(<App/>);
     `}, external:['/icons/*.svg','/fonts/*'],loader:{'.wasm':'dataurl','.svg':'text','.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl'},

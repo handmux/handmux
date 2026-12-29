@@ -255,6 +255,13 @@ export default {
   'token.title': 'アクセストークンが必要です',
   'token.placeholder': 'HANDMUX_TOKEN を貼り付け',
 
+  'settings.chat_tone': '外観テーマ',
+  'settings.chat_tone_classic': 'クラシックダーク',
+  'settings.chat_tone_dusk': '暖かな夕暮れ',
+  'settings.chat_tone_ink': 'ウォームゴールド',
+  'settings.chat_tone_light': 'クリーム',
+  'settings.terminal_classic': 'ターミナルでは常にクラシックダークを使用',
+  'settings.chat_tone_hint': 'オフにすると、ターミナルはアプリのテーマに従います。',
   'settings.language': '言語 Language',
   'settings.browserDefaultMode': 'ウェブの既定モード',
   'settings.browserDefaultModeHint': 'アドレスバーから開く新しいタブと、保存済みモードがない履歴に使用します。',

@@ -8,7 +8,7 @@ import type { ChangeEvent, MouseEventHandler, ReactNode, RefObject } from 'react
 import { notifyEnabled, enableNotifications, disableNotifications, pushSupported, getScriptPushKey } from '../push.js';
 import { PushScriptContent } from './PushScriptSheet.jsx';
 import {
-  CONVERSATION_FONT_SIZES, DEFAULT_CONVERSATION_FONT_SIZE,
+  CHAT_TONES, type ChatTone, CONVERSATION_FONT_SIZES, DEFAULT_CONVERSATION_FONT_SIZE,
   getDocHighlight, getVoiceFillerFilter, setDocHighlight, setVoiceFillerFilter,
   getFont, setFont, clearFont,
   VOICE_FILLER_FILTER_LEVELS,
@@ -33,10 +33,8 @@ import type {
 type DetailPage = 'language' | 'terminalFont' | 'conversationFont' | 'diagnostics'
   | 'deviceMode' | 'transport' | 'tone' | 'feedback' | 'script' | 'devices' | 'deviceHistory';
 type SettingsPage = 'root' | DetailPage;
-type ChatTone = 'dusk' | 'ink' | 'light';
 const DEVICE_MODES: readonly DeviceMode[] = ['auto', 'mobile', 'tablet', 'desktop'];
 const TERMINAL_TRANSPORTS: readonly TerminalTransport[] = ['live', 'snapshot'];
-const CHAT_TONES: readonly ChatTone[] = ['dusk', 'ink', 'light'];
 
 interface UpdateRelease {
   version: string;
@@ -71,6 +69,8 @@ export interface SettingsProps {
   onOpenChangelog?: () => void;
   changelogUnread?: boolean;
   onReloadApp?: () => void;
+  terminalClassic?: boolean;
+  onTerminalClassic?: (enabled: boolean) => void;
   chatTone?: ChatTone;
   onChatTone?: (tone: ChatTone) => void;
   conversationFontSize?: ConversationFontSize;
@@ -296,7 +296,7 @@ function SettingsSwitchRow({ label, checked, onChange, disabled = false, busy = 
 
 function SettingsChoiceGroup<T extends string | number>({ label, options, value, onChange }: {
   label: string;
-  options: readonly { value: T; label: string }[];
+  options: readonly { value: T; label: ReactNode }[];
   value: T;
   onChange: (value: T) => void;
 }) {
@@ -385,7 +385,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   onDeviceLoggedOut = () => {},
   onLogout = () => {},
   onReloadApp = () => window.location.reload(),
-  chatTone = 'ink', onChatTone = () => {},
+  chatTone = 'dusk', onChatTone = () => {}, terminalClassic = false, onTerminalClassic = () => {},
   conversationFontSize = DEFAULT_CONVERSATION_FONT_SIZE, onConversationFontSize = () => {},
   conversationAgents = [], onConversationAgentEnabled = () => {},
   deviceMode = 'auto', detectedDevice, onDeviceMode = () => {},
@@ -631,6 +631,8 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         <SettingsNavRow label={t('devices.title')} value={t(isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'devices.protectionEnabled' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'devices.protectionPartial' : 'devices.protectionDisabled')} valueTone={isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'good' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'warn' : 'bad'} onClick={() => openPage('devices')} />
         {onOpenRecovery && <SettingsNavRow label={t('workspace.title')} value={recoveryStatus} onClick={onOpenRecovery} />}
         <SettingsNavRow label={t('settings.language')} value={languageLabel} onClick={() => openPage('language')} />
+        <SettingsNavRow label={t('settings.chat_tone')} value={t(`settings.chat_tone_${chatTone}`)}
+          onClick={() => openPage('tone')} />
         <SettingsNavRow label={t('settings.device_mode')}
           value={deviceMode === 'auto' && detectedLabel ? `${deviceLabel} · ${detectedLabel}` : deviceLabel}
           onClick={() => openPage('deviceMode')} />
@@ -661,8 +663,6 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
             checked={agent.enabled}
             onChange={(event) => onConversationAgentEnabled(agent.id, event.target.checked)} />
         ))}
-        <SettingsNavRow label={t('settings.chat_tone')} value={t(`settings.chat_tone_${chatTone}`)}
-          onClick={() => openPage('tone')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings.group_agent_integration')} footer={integrationFooter}>
@@ -806,8 +806,15 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
       <>
         <SettingsChoiceGroup label={t('settings.chat_tone')} value={chatTone} onChange={onChatTone}
           options={CHAT_TONES.map((tone) => ({
-            value: tone, label: t(`settings.chat_tone_${tone}`),
+            value: tone, label: <span className="theme-option">
+              <span aria-hidden="true" className="theme-swatch chat-tone-surface" data-chat-tone={tone} />
+              {t(`settings.chat_tone_${tone}`)}
+            </span>,
           }))} />
+        <div className="settings-page-list theme-terminal-option">
+          <SettingsSwitchRow label={t('settings.terminal_classic')} checked={terminalClassic}
+            onChange={event => onTerminalClassic(event.target.checked)} />
+        </div>
         <p className="settings-detail-note">{t('settings.chat_tone_hint')}</p>
       </>
     ),

@@ -255,6 +255,13 @@ export default {
   'token.title': '액세스 토큰이 필요합니다',
   'token.placeholder': 'HANDMUX_TOKEN 붙여넣기',
 
+  'settings.chat_tone': '화면 테마',
+  'settings.chat_tone_classic': '클래식 다크',
+  'settings.chat_tone_dusk': '따뜻한 황혼',
+  'settings.chat_tone_ink': '웜 골드',
+  'settings.chat_tone_light': '웜 크림',
+  'settings.terminal_classic': '터미널에 항상 클래식 다크 사용',
+  'settings.chat_tone_hint': '끄면 터미널에 앱 테마가 적용됩니다.',
   'settings.language': '언어 Language',
   'settings.browserDefaultMode': '기본 웹 모드',
   'settings.browserDefaultModeHint': '주소 표시줄에서 여는 새 탭과 저장된 모드가 없는 방문 기록에 사용됩니다.',
