@@ -293,6 +293,9 @@ async function check(engine, files, device = 'desktop') {
     const checkModal=async()=>{
       const panel=page.locator('.management-sheet');
       await panel.waitFor();
+      for (const node of await panel.locator('button').all()) {
+        assert.equal(await node.evaluate(el=>getComputedStyle(el).cursor),await node.isDisabled()?'default':'pointer');
+      }
       const box=await panel.boundingBox();
       const {width,height}=page.viewportSize();
       assert.ok(Math.abs(box.x+box.width/2-width/2)<1,JSON.stringify(box));
@@ -358,6 +361,15 @@ async function check(engine, files, device = 'desktop') {
     await type(b,'d');
     assert.deepEqual(writes.at(-1),{path:'/api/input',pane:'%2',hex:'64'});
     assert.deepEqual(errors,[]);
+    const checkCursor=async (selector,expected='pointer')=>{
+      const element=page.locator(selector).first();
+      assert.equal(await element.evaluate(node=>getComputedStyle(node).cursor),expected,selector);
+    };
+    for (const selector of ['.desktop-sidebar-toggle','.drawer-settings','.drawer-add-session',
+      '.session-section-title','.session-window-row','.window-picker-trigger','.pane-more','.topbar-icon']) {
+      await checkCursor(selector);
+    }
+    await checkCursor('.desktop-sidebar-divider [role=separator]','col-resize');
     const sidebar=page.getByRole('separator',{name:'调整左侧栏宽度'});
     const checkSidebar=async width=>{
       await page.waitForFunction(w=>document.querySelector('#session-drawer').offsetWidth===w &&

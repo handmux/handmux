@@ -1,4 +1,19 @@
 * { box-sizing: border-box; }
+
+/* Include portal controls. Keep specificity low so drag, zoom and text cursors win. */
+:where(
+  button, a[href], summary, select, input:is([type=checkbox], [type=radio], [type=button], [type=submit]),
+  label:has(input:is([type=checkbox], [type=radio], [type=file]):enabled),
+  [role=button], [role=link], [role=menuitem], [role=option], [role=tab], [role=treeitem],
+  [role=switch], [role=checkbox], [role=radio],
+  .fav-chip, .cmd-row > span.cmd-text:not(.cmd-fav-text), .cc-queue-item:has(.cc-queue-copy[role=button]),
+  .action-toast.is-error, .doc-toast:not(.workspace-toast)
+):where(:not(:disabled, [aria-disabled=true], .disabled)) { cursor: pointer; }
+/* Some individual toolbars set pointer on every button, including disabled ones. */
+:is(button, input, select, [role=button], [role=option], [role=tab], [role=menuitem], [role=switch]):is(:disabled, [aria-disabled=true]) {
+  cursor: default !important;
+}
+
 :root {
   --drawer-bg-rgb: 34, 35, 42;
   /* The app owns its dark palette. `only` opts out of Chromium/Android's
