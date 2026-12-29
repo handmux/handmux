@@ -1,5 +1,5 @@
 /* Settings and app-owned dialogs share the palette in styles.css, including
-   portals outside .app. Keep file viewers and embedded content independent. */
+   portals outside .app. Embedded content keeps its own palette. */
 .theme-option { display: flex; align-items: center; gap: 12px; }
 .theme-swatch {
   flex: none; width: 36px; height: 26px; border-radius: 7px;

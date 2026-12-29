@@ -1,5 +1,4 @@
-/* Scope shared colors to workspace surfaces. File, browser and Git panels
-   keep their own palettes, even outside the portal. */
+/* Workspace surfaces share the appearance palette with tool portals. */
 .app[data-chat-tone] {
   --caption-color: var(--ct-bar);
   --shell-action: var(--ct-accent);

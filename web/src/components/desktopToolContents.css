@@ -35,7 +35,7 @@
   flex: 0 0 clamp(176px, 26%, 280px);
   min-width: 0;
   padding: 0 5px 10px;
-  border-right: 1px solid #1d2630;
+  border-right: 1px solid var(--tool-line);
   overflow: auto;
   overscroll-behavior: contain;
   font-size: 13px;
@@ -43,15 +43,15 @@
 .file-tree :is(button,.file-tree-root) {
   display: flex; align-items: center; width: 100%; box-sizing: border-box;
   min-height: 30px; gap: 6px; padding: 4px 8px; border: none; border-radius: 6px;
-  background: transparent; text-align: left; color: #e6edf3; font: inherit;
+  background: transparent; text-align: left; color: var(--tool-ink); font: inherit;
 }
 .file-tree .file-tree-root {
-  position: sticky; top: 0; background: #11161d; color: var(--tool-muted);
+  position: sticky; top: 0; background: var(--tool-bar); color: var(--tool-muted);
   font-size: 12px; min-height: 36px; border-radius: 0;
 }
 .file-tree span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .file-tree .file-tree-root span { direction: rtl; }
-.file-tree button:hover { background: #161e28; }
+.file-tree button:hover { background: var(--tool-hover); }
 .file-tree button[aria-current=true] { background: var(--tool-selection); color: var(--tool-accent); }
 .file-tree button[aria-expanded] { font-weight: 550; }
 .file-tree small, .file-tab-name small { color: var(--tool-muted); }
@@ -66,7 +66,7 @@
 /* Keep More in the accessibility tree on touch devices. Reveal it beside the
    zoom pill on keyboard focus without moving either zoom button. */
 body:has(.app:is([data-device=mobile], [data-device=tablet])) .doc-image-zoom .doc-image-more {
-  position: absolute; left: calc(100% + 6px); width: 44px; height: 44px; background: #1c1e22;
+  position: absolute; left: calc(100% + 6px); width: 44px; height: 44px; background: var(--tool-panel);
 }
 body:has(.app:is([data-device=mobile], [data-device=tablet])) .doc-image-zoom .doc-image-more:not(:focus) {
   width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);

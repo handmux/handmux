@@ -1,7 +1,16 @@
 /* Change foreground only. Keep diff backgrounds, selection, wrapping and text metrics intact. */
-:is(.doc-text, .git-diff) .hljs-comment { color: #a0b3c9; }
-:is(.doc-text, .git-diff) :is(.hljs-string, .hljs-regexp) { color: #b7dbff; }
-:is(.doc-text, .git-diff) :is(.hljs-number, .hljs-literal) { color: #ffd58b; }
-:is(.doc-text, .git-diff) :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: #dcb4ff; }
-:is(.doc-text, .git-diff) :is(.hljs-type, .hljs-title, .hljs-built_in, .hljs-section) { color: #90ddd2; }
-:is(.doc-text, .git-diff) :is(.hljs-name, .hljs-attr, .hljs-attribute, .hljs-selector-class) { color: #8dc8ff; }
+:is(.doc-text, .git-diff) .hljs-comment { color: var(--syntax-comment, #a0b3c9); }
+:is(.doc-text, .git-diff) :is(.hljs-string, .hljs-regexp) { color: var(--syntax-string, #b7dbff); }
+:is(.doc-text, .git-diff) :is(.hljs-number, .hljs-literal) { color: var(--syntax-number, #ffd58b); }
+:is(.doc-text, .git-diff) :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: var(--syntax-keyword, #dcb4ff); }
+:is(.doc-text, .git-diff) :is(.hljs-type, .hljs-title, .hljs-built_in, .hljs-section) { color: var(--syntax-type, #90ddd2); }
+:is(.doc-text, .git-diff) :is(.hljs-name, .hljs-attr, .hljs-attribute, .hljs-selector-class) { color: var(--syntax-name, #8dc8ff); }
+
+:is([data-chat-tone=light], [data-chat-tone=pure]) .file-sheet {
+  --syntax-comment: #505c68;
+  --syntax-string: #08477b;
+  --syntax-number: #794000;
+  --syntax-keyword: #642789;
+  --syntax-type: #00574f;
+  --syntax-name: #084c91;
+}

@@ -146,7 +146,7 @@ body:has(.desktop-layout) :is(.inbox-panel, .settings-card.usage-card) {
   transform: none;
   transition: none;
   z-index: calc(var(--z-overlay-page-notice) - 2);
-  border-left: 1px solid #ffffff24;
+  border-left: 1px solid var(--tool-line);
 }
 .file-sheet.desktop-tool-sheet.open:not(.browser-consent) { padding-top: 0; }
 .file-sheet.desktop-tool-sheet:not(.open),

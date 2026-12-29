@@ -541,7 +541,7 @@ describe('BrowserSheet', () => {
     expect(menu.textContent).not.toContain('连接方式');
     expect(menu.textContent).not.toContain('后台关闭');
     expect(menu.textContent).not.toMatch(/分钟/);
-    expect(styles).toMatch(/\.browser-tab-wrap\.static[^}]*var\(--green\)/);
+    expect(styles).toMatch(/\.browser-tab-wrap\.static[^}]*var\(--tool-green\)/);
   });
 
   it('closes a static tab through its unified lifecycle action', async () => {
@@ -835,9 +835,9 @@ describe('BrowserSheet', () => {
     expect(styles).toMatch(/\.browser-tab\s*\{[^}]*min-width:\s*0/);
     expect(styles).toMatch(/\.browser-tab-wrap\.active \.browser-tab\s*\{[^}]*padding-right:\s*0/);
     expect(styles).toMatch(/\.browser-history-tab, \.browser-head-button\s*\{[^}]*flex:\s*0 0 44px[^}]*width:\s*44px/);
-    expect(styles).toMatch(/\.browser-tab-wrap, \.browser-mode-switch, \.browser-mode-option\s*\{[^}]*--browser-mode-accent:\s*var\(--blue\)/);
-    expect(styles).toMatch(/\.browser-tab-wrap\.proxy, \.browser-mode-switch\.proxy, \.browser-mode-option\.proxy\s*\{[^}]*--browser-mode-accent:\s*#e8892f/);
-    expect(styles).toMatch(/\.browser-tab-wrap\.static, \.browser-mode-switch\.static, \.browser-mode-option\.static\s*\{[^}]*--browser-mode-accent:\s*var\(--green\)/);
+    expect(styles).toMatch(/\.browser-tab-wrap, \.browser-mode-switch, \.browser-mode-option\s*\{[^}]*--browser-mode-accent:\s*var\(--tool-blue\)/);
+    expect(styles).toMatch(/\.browser-tab-wrap\.proxy, \.browser-mode-switch\.proxy, \.browser-mode-option\.proxy\s*\{[^}]*--browser-mode-accent:\s*var\(--tool-warn\)/);
+    expect(styles).toMatch(/\.browser-tab-wrap\.static, \.browser-mode-switch\.static, \.browser-mode-option\.static\s*\{[^}]*--browser-mode-accent:\s*var\(--tool-green\)/);
     expect(styles).toMatch(/\.browser-tab-wrap\.active\s*\{[^}]*inset 0 2px 0 var\(--browser-mode-accent\)[^}]*inset 0 -2px 0 var\(--browser-mode-accent\)/);
   });
 

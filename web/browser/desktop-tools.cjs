@@ -3,15 +3,25 @@ const assert = require('node:assert/strict');
 const {build} = require('esbuild');
 const {chromium, webkit} = require('playwright');
 
+// Body, toolbar, text and modal surface in the five appearance themes.
+const themes = {
+  classic: ['#1e1f22','#17181a','#eceef2','#25262a'],
+  pure: ['#ffffff','#f5f6f8','#20232a','#ffffff'],
+  ink: ['#0e0f0b','#15160f','#ece6d4','#1a1a14'],
+  light: ['#f4efe1','#ece3d0','#2c2a20','#efe6d2'],
+  dusk: ['#151109','#1b150c','#f6f1e7','#1b150d'],
+};
+const rgb = hex => 'rgb('+hex.slice(1).match(/../g).map(pair=>parseInt(pair,16)).join(', ')+')';
+
 async function checkToolPanels(page) {
   await page.setViewportSize({width:320,height:640});
   await page.emulateMedia({reducedMotion:'reduce'});
-  let baseline;
+  const baseline = {};
   for (const kind of ['ideas','schedule']) {
     await page.evaluate(kind => window.openPanel(kind), kind);
     const panel = page.locator('.standard-tool-panel');
     await panel.waitFor();
-    for (const tone of ['dusk','ink','light']) {
+    for (const tone of Object.keys(themes)) {
       const values = await panel.evaluate((el,tone) => {
         el.closest('.app').dataset.chatTone = tone;
         const close = el.querySelector('.cmd-close');
@@ -19,9 +29,9 @@ async function checkToolPanels(page) {
           getComputedStyle(el.querySelector('.tool-sheet-ic')).color, el.offsetHeight,
           el.querySelector('.standard-tool-head').offsetHeight, close.offsetWidth, close.offsetHeight];
       },tone);
-      baseline ??= values;
-      assert.deepEqual(values,baseline,kind+' '+tone);
-      assert.equal(values[0],'rgb(35, 36, 39)');
+      baseline[tone] ??= values;
+      assert.deepEqual(values,baseline[tone],kind+' '+tone);
+      assert.equal(values[0],rgb(themes[tone][3]));
       assert.deepEqual(values.slice(-2),[44,44]);
     }
     // A translated workspace and a portal account for the keyboard differently.
@@ -62,7 +72,7 @@ async function checkToolPanels(page) {
       await page.locator('.scheduled-head-action').click();
       await page.locator('.scheduled-value-button').first().click();
       const picker = page.locator('.scheduled-picker-layer .settings-card');
-      assert.equal(await picker.evaluate(el=>getComputedStyle(el).backgroundColor),baseline[0]);
+      assert.equal(await picker.evaluate(el=>getComputedStyle(el).backgroundColor),baseline.dusk[0]);
       assert.match(await picker.locator('input').first().evaluate(el=>getComputedStyle(el).colorScheme),/dark/);
       assert.ok(await picker.evaluate(el=>el.contains(document.activeElement)));
       await page.keyboard.press('Shift+Tab');
@@ -112,25 +122,34 @@ async function check(engine, files) {
       window.SpeechSynthesisUtterance = class {};
     });
     await page.goto('https://fixture.test/');
-    // Portals inherit chat tokens even when tools use their own palette.
-    const palettes = await page.evaluate(() => {
+    // Change the tone on an already open portal in full-screen and docked layouts.
+    const palettes = await page.evaluate(tones => {
       const portal = document.body.appendChild(document.createElement('div'));
       portal.className = 'chat-tone-surface';
       const results = [];
       for (const dock of ['', 'desktop-tool-sheet']) {
-        for (const [tool, tabs] of [['file-manager','file-tabs'], ['git-sheet','file-tabs'], ['browser-sheet','browser-tabs']]) {
-          portal.innerHTML = `<div class="file-sheet open ${tool} ${dock}"><div class="${tabs}"></div></div>`;
-          for (const tone of ['dusk','ink','light']) {
+        for (const [tool, tabs, control, menu] of [
+          ['file-manager','file-tabs','<button class="browse-entry"></button>','dd-menu'],
+          ['git-sheet','file-tabs','<div class="git-tab active"><button class="git-tab-label"></button></div>','git-fetch-dialog settings-confirm'],
+          ['browser-sheet','browser-tabs','<input class="browser-address">','browser-options-card'],
+        ]) {
+          portal.innerHTML = `<div class="file-sheet open ${tool} ${dock}"><div class="${tabs}"></div>
+            ${control}<div class="${menu}"></div></div>`;
+          for (const tone of tones) {
             portal.dataset.chatTone = tone;
             const panel = portal.firstElementChild;
-            results.push([getComputedStyle(panel).backgroundColor, getComputedStyle(panel.firstElementChild).backgroundColor]);
+            results.push({tone,tool,dock,colors:[getComputedStyle(panel).backgroundColor,
+              getComputedStyle(panel.firstElementChild).backgroundColor,getComputedStyle(panel.querySelector('button,input')).color,
+              getComputedStyle(panel.lastElementChild).backgroundColor]});
           }
         }
       }
       portal.remove();
       return results;
-    });
-    for (const colors of palettes) assert.deepEqual(colors, ['rgb(11, 15, 20)', 'rgb(17, 22, 29)']);
+    }, Object.keys(themes));
+    for (const {tone,tool,dock,colors} of palettes) {
+      assert.deepEqual(colors,themes[tone].map(rgb),[tone,tool,dock].join(' '));
+    }
     const device = mode => page.evaluate(mode => {
       document.querySelector('main').className = 'app';
       document.querySelector('main').dataset.device = mode;
@@ -139,6 +158,12 @@ async function check(engine, files) {
     assert.equal(await page.locator('.browser-consent').evaluate(el=>getComputedStyle(el).paddingLeft),'22px');
     await page.locator('.browser-consent-enable').click();
     await page.locator('.doc-player').waitFor();
+    for (const [tone, palette] of Object.entries(themes)) {
+      assert.equal(await page.locator('.doc-md').evaluate((doc,tone)=>{
+        doc.closest('.app').dataset.chatTone = tone;
+        return getComputedStyle(doc).color;
+      },tone),rgb(palette[2]));
+    }
     assert.equal(await page.locator('.doc-player button:visible').count(),3);
     await page.locator('.doc-player button').first().click();
     await page.locator('.doc-player button').last().click();
@@ -199,6 +224,16 @@ async function check(engine, files) {
     assert.equal(await page.locator('.doc-image-zoom button:visible').count(),4);
     await page.evaluate(()=>window.review());
     await page.locator('.git-diff-pair').first().waitFor();
+    for (const [tone, palette] of Object.entries(themes)) {
+      const colors = await page.locator('.git-sheet').evaluate((sheet,tone)=>{
+        sheet.closest('.app').dataset.chatTone = tone;
+        return ['add','del','ctx'].map(kind=>getComputedStyle(sheet.querySelector('.git-diff-'+kind)).color);
+      },tone);
+      const light = tone === 'pure' || tone === 'light';
+      assert.equal(colors[0],rgb(light ? '#135832' : '#69d899'));
+      assert.equal(colors[1],rgb(light ? '#92271f' : tone === 'classic' ? '#ff817a' : '#ff9a80'));
+      assert.equal(colors[2],rgb(palette[2]));
+    }
     for (const wrap of [true,false]) {
       if (!wrap) await page.locator('.doc-wrap-toggle').click();
       await page.locator('.git-reader-content[data-wrap="'+wrap+'"]').waitFor();
