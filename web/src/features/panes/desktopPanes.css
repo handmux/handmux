@@ -18,7 +18,8 @@
   }
 }
 .app[data-device=desktop] .terminal-wrap > .terminal { overflow-x:hidden; zoom:var(--terminal-scale,1); }
-.app[data-device=desktop] .terminal-wrap { min-width:0; }
+/* clientWidth excludes the transparent border, so useDesktopScale fits the inset grid. */
+.app[data-device=desktop] .terminal-wrap { min-width:0; border:4px solid transparent; }
 .pane-layers {
   position:absolute; top:7px; left:8px; z-index:14; max-width:min(35%,160px);
 }

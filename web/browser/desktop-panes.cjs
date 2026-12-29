@@ -126,8 +126,12 @@ async function check(engine, files, device = 'desktop') {
     assert.ok(!(await a.innerText()).includes('paired%2'));
     assert.ok(!(await b.innerText()).includes('paired%1'));
     for(const item of [a,b]){
-      const overflow=await item.evaluate(node=>node.querySelector('.xterm-screen').getBoundingClientRect().width-node.clientWidth);
-      assert.ok(overflow<2,'horizontal overflow '+overflow);
+      const gaps=await item.evaluate(node=>{
+        const frame=node.querySelector('.terminal-wrap').getBoundingClientRect();
+        const screen=node.querySelector('.xterm-screen').getBoundingClientRect();
+        return [screen.left-frame.left,frame.right-screen.right,screen.top-frame.top,frame.bottom-screen.bottom];
+      });
+      assert.ok(gaps.every(gap=>gap>=3), 'terminal inset '+JSON.stringify(gaps));
     }
     const type=async (cell,key)=>{
       await cell.locator('.terminal.desktop-input').click();
