@@ -43,7 +43,6 @@
 .desktop-sidebar-toggle[aria-pressed="true"] {
   color: #81b9ff;
 }
-.desktop-layout .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover { background: #ffffff10; }
 .desktop-layout #session-drawer {
   width: var(--sidebar-width);
   max-width: none;

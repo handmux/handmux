@@ -34,8 +34,12 @@
 
 /* Title row, desktop picker and compact window tabs. */
 .app[data-chat-tone] .topbar :is(.hamburger, .topbar-icon, .desktop-sidebar-toggle) { color: var(--ct-ink); }
-.app[data-chat-tone] .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover,
-.app[data-chat-tone] #desktop-window-slot button:is(:hover,[aria-expanded=true]) { background: var(--shell-hover); }
+/* Touch browsers can keep :hover after a tap. Only an open control stays lit. */
+@media (hover: hover) and (pointer: fine) {
+  .app[data-chat-tone] .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover,
+  .app[data-chat-tone] #desktop-window-slot button:hover { background: var(--shell-hover); }
+}
+.app[data-chat-tone] #desktop-window-slot button[aria-expanded=true] { background: var(--shell-hover); }
 .app[data-chat-tone] .topbar :is(.topbar-icon, .desktop-sidebar-toggle)[aria-pressed=true] {
   color: var(--shell-action); background: color-mix(in srgb, var(--shell-action) 11%, transparent);
 }

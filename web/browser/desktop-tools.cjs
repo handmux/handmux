@@ -13,6 +13,47 @@ const themes = {
 };
 const rgb = hex => 'rgb('+hex.slice(1).match(/../g).map(pair=>parseInt(pair,16)).join(', ')+')';
 
+// A tap can synthesize a lasting hover on both Chromium and WebKit. Keep the
+// controls mounted to inspect the released state, including a body-level sheet.
+async function checkPointerFeedback(browser, css) {
+  for (const [device,width] of [['mobile',390],['tablet',1100],['desktop',1280]]) {
+    const touch = device !== 'desktop';
+    const page = await browser.newPage({hasTouch:touch, isMobile:touch, viewport:{width,height:820}});
+    await page.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1">
+      <div class="app ${width>=1024?'desktop-layout':''}" data-chat-tone="light" data-device="${device}">
+        <header class="topbar"><button class="session-name">Project</button><button class="topbar-icon">Git</button></header>
+        <div class="settings-page" style="position:static">
+          ${device==='mobile'?'':'<nav class="settings-index"><button>General</button></nav>'}
+          <button class="settings-page-row">Settings</button>
+        </div>
+        <button class="inbox-row">Inbox</button>
+      </div>
+      <div class="overlay-layer chat-tone-surface" data-chat-tone="light">
+        <div class="settings-card"><button class="sheet-action">Move</button><button class="fontbtn">Retry</button></div>
+      </div>`);
+    await page.addStyleTag({content:css});
+    const background = el => getComputedStyle(el).backgroundColor;
+    const selectors = ['.session-name','.topbar-icon','.settings-page-row','.inbox-row','.sheet-action','.fontbtn'];
+    if (device !== 'mobile') selectors.push('.settings-index button');
+    for (const selector of selectors) {
+      const control = page.locator(selector);
+      const before = await control.evaluate(background);
+      if (touch) {
+        await control.tap();
+        assert.equal(await control.evaluate(background),before,device+' retained a highlight on '+selector);
+      } else {
+        await control.hover();
+        assert.notEqual(await control.evaluate(background),before,'missing mouse hover on '+selector);
+      }
+    }
+    const tool = page.locator('.topbar-icon');
+    const idle = await tool.evaluate(background);
+    await tool.evaluate(el => el.setAttribute('aria-pressed','true'));
+    assert.notEqual(await tool.evaluate(background),idle,'selected tool must stay highlighted');
+    await page.close();
+  }
+}
+
 async function checkToolPanels(page) {
   await page.setViewportSize({width:320,height:640});
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -98,6 +139,7 @@ async function checkToolPanels(page) {
 async function check(engine, files) {
   const browser = await engine.launch();
   try {
+    await checkPointerFeedback(browser,files.find(file=>file.path.endsWith('/stdin.css')).text);
     const page = await browser.newPage({viewport:{width:320,height:380}});
     page.setDefaultTimeout(6000);
     const errors = [];

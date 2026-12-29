@@ -10,7 +10,7 @@
   .settings-index {display:flex;flex-direction:column;gap:3px;padding:14px 10px;overflow:auto;border-right:1px solid #ffffff17;background:#ffffff04}
   .settings-index button {background:none;color:inherit;border:none;border-radius:9px;text-align:left;font:inherit;font-size:14px;padding:9px 12px;min-height:38px;cursor:pointer}
   .settings-page[data-device=tablet] .settings-index button {min-height:44px}
-  .settings-index button:is(:hover,:focus-visible) {background:#ffffff14}
+  .settings-index button:focus-visible {background:#ffffff14}
   .settings-page-group {scroll-margin-top:14px}
 }
 @media (min-width: 820px) and (min-height: 560px) {

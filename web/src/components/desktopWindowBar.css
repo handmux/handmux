@@ -35,7 +35,6 @@
 #desktop-window-slot .window-picker-row .wt-name { white-space: normal; overflow-wrap: anywhere; max-width: none; }
 #desktop-window-slot .window-picker-row .active { color: var(--blue); }
 #desktop-window-slot .window-picker-manage { font-size: 18px; color: #bfc3cd; }
-#desktop-window-slot button:is(:hover, [aria-expanded=true]) { background: #ffffff0d; }
 #desktop-window-slot .window-picker-trigger :is(svg,.nav-mark) { flex: none; }
 .app[data-device="desktop"]:not(.desktop-layout) .topbar-title { flex: 0 1 auto; max-width: 22vw; }
 @media (max-width: 580px) {

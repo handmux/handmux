@@ -31,9 +31,6 @@
 .app .settings-page-head { background: var(--ct-bar); border-color: var(--ct-line); }
 .app .settings-page :is(.settings-page-list, .settings-detail-card) { background: var(--ct-overlay); }
 .app .settings-page :is(.settings-page-row, .settings-index :where(button)) { color: var(--dialog-text); }
-.app .settings-page :is(.settings-index button, button.settings-page-row:enabled, a.settings-page-row):hover {
-  background: var(--dialog-hover);
-}
 .app .settings-page .settings-page-row + .settings-page-row::before { background: var(--ct-line); }
 .app .settings-page :is(.settings-page-group > :where(h2), .settings-page-back, .settings-page-row-value,
   .settings-page-chevron, .settings-page-footer, .settings-detail-note) { color: var(--dialog-secondary); }
@@ -71,8 +68,12 @@
 [data-chat-tone] :is(.settings-card, .window-transfer-submenu) :is(.sheet-action, .fontbtn:not(.bind-confirm,.device-form-confirm)) {
   background: var(--ct-chip); color: var(--dialog-text); border-color: var(--ct-chip-line);
 }
-[data-chat-tone] :is(.settings-card, .window-transfer-submenu) :is(.sheet-action, .fontbtn:not(.bind-confirm,.device-form-confirm)):enabled:hover,
-[data-chat-tone] .inbox-row:is(:hover,:active) { background: var(--dialog-hover); }
+[data-chat-tone] .inbox-row:active { background: var(--dialog-hover); }
+@media (hover: hover) and (pointer: fine) {
+  .app .settings-page :is(.settings-index button, button.settings-page-row:enabled, a.settings-page-row):hover,
+  [data-chat-tone] :is(.settings-card, .window-transfer-submenu) :is(.sheet-action, .fontbtn:not(.bind-confirm,.device-form-confirm)):enabled:hover,
+  [data-chat-tone] .inbox-row:hover { background: var(--dialog-hover); }
+}
 [data-chat-tone] .settings-card .fontbtn[aria-pressed=true] { background: var(--ct-chip-2); color: var(--dialog-action); }
 [data-chat-tone] .settings-card .sheet-action.danger { color: var(--ct-err-ink); }
 [data-chat-tone] .settings-card .sheet-action.armed {
