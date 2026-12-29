@@ -1,7 +1,6 @@
-/* Keep classic's original chrome. Scope overrides to workspace surfaces so file,
-   browser and Git panels retain their own palettes, even outside the portal. */
-.app[data-chat-tone=classic] { --caption-color: #1a1b1e; --shell-muted: var(--ct-muted); }
-.app:not([data-chat-tone=classic]) {
+/* Scope shared colors to workspace surfaces. File, browser and Git panels
+   keep their own palettes, even outside the portal. */
+.app[data-chat-tone] {
   --caption-color: var(--ct-bar);
   --shell-action: var(--ct-accent);
   --shell-muted: var(--ct-chip-ink);
@@ -11,71 +10,88 @@
   --shell-selected: color-mix(in srgb, var(--ct-accent) 17%, transparent);
   background: var(--ct-bg);
 }
+.app[data-chat-tone=classic] {
+  --shell-hover: #232529;
+  --shell-selected: #30343a;
+  --shell-muted: var(--ct-muted);
+}
+.app[data-chat-tone=pure] {
+  --shell-hover: #eceef1;
+  --shell-selected: #e2e6eb;
+  --shell-muted: var(--ct-muted);
+}
 .app[data-chat-tone=light] {
   --shell-action: #784807;
   --shell-muted: #61573e;
+}
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) {
   --shell-green: #17613e;
   --shell-blue: #164e94;
 }
-.app:not([data-chat-tone=classic]) :is(.topbar, #session-drawer, .drawer-fixed-header, .bottom-dock, .pane-draft) {
+.app[data-chat-tone] :is(.topbar, #session-drawer, .drawer-fixed-header, .bottom-dock, .pane-draft) {
   color: var(--ct-ink); background: var(--ct-bar); border-color: var(--ct-chip-line);
 }
-.app:not([data-chat-tone=classic]) > .empty-cta { color: var(--shell-muted); border-color: var(--ct-field-line); }
+.app[data-chat-tone] > .empty-cta { color: var(--shell-muted); border-color: var(--ct-field-line); }
 
 /* Title row, desktop picker and compact window tabs. */
-.app:not([data-chat-tone=classic]) .topbar :is(.hamburger, .topbar-icon, .desktop-sidebar-toggle) { color: var(--ct-ink); }
-.app:not([data-chat-tone=classic]) .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover,
-.app:not([data-chat-tone=classic]) #desktop-window-slot button:is(:hover,[aria-expanded=true]) { background: var(--shell-hover); }
-.app:not([data-chat-tone=classic]) .topbar :is(.topbar-icon, .desktop-sidebar-toggle)[aria-pressed=true] {
-  color: var(--shell-action); background: var(--shell-selected);
+.app[data-chat-tone] .topbar :is(.hamburger, .topbar-icon, .desktop-sidebar-toggle) { color: var(--ct-ink); }
+.app[data-chat-tone] .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover,
+.app[data-chat-tone] #desktop-window-slot button:is(:hover,[aria-expanded=true]) { background: var(--shell-hover); }
+.app[data-chat-tone] .topbar :is(.topbar-icon, .desktop-sidebar-toggle)[aria-pressed=true] {
+  color: var(--shell-action); background: color-mix(in srgb, var(--shell-action) 11%, transparent);
 }
-.app:not([data-chat-tone=classic]) .topbar::after,
-.app:not([data-chat-tone=classic]) .topbar .inbox-btn::after { border-color: color-mix(in srgb, var(--ct-ink) 23%, transparent); }
-.app:not([data-chat-tone=classic]) .inbox-dot { border-color: var(--ct-bar); }
-.app[data-chat-tone=light] .browser-entry.direct svg { color: var(--shell-blue); }
-.app[data-chat-tone=light] .browser-entry.proxy svg { color: var(--shell-action); }
-.app[data-chat-tone=light] .browser-entry.static svg { color: var(--shell-green); }
-.app:not([data-chat-tone=classic]) #desktop-window-slot :is(.window-path-divider, .window-picker-manage) { color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) #desktop-window-slot .window-picker-row .active { color: var(--shell-action); }
-.app:not([data-chat-tone=classic]) #desktop-window-slot hr { border-color: var(--ct-line); }
-.app:not([data-chat-tone=classic]) #desktop-window-slot .dd-menu,
-.overlay-layer:not([data-chat-tone=classic]) .drawer-pane-menu {
+.app[data-chat-tone] .topbar::after,
+.app[data-chat-tone] .topbar .inbox-btn::after { border-color: color-mix(in srgb, var(--ct-ink) 23%, transparent); }
+.app[data-chat-tone] .inbox-dot { border-color: var(--ct-bar); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .browser-entry.direct svg { color: var(--shell-blue); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .browser-entry.proxy svg { color: var(--shell-action); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .browser-entry.static svg { color: var(--shell-green); }
+.app[data-chat-tone] #desktop-window-slot :is(.window-path-divider, .window-picker-manage) { color: var(--shell-muted); }
+.app[data-chat-tone] #desktop-window-slot .window-picker-row .active { color: var(--shell-action); }
+.app[data-chat-tone] #desktop-window-slot hr { border-color: var(--ct-line); }
+.app[data-chat-tone] #desktop-window-slot .dd-menu,
+.overlay-layer[data-chat-tone] .drawer-pane-menu {
   background: var(--ct-overlay); color: var(--ct-ink); border-color: var(--ct-chip-line);
 }
-.overlay-layer:not([data-chat-tone=classic]) .drawer-pane-menu :is(.dd-option, .drawer-pane-menu-empty, .drawer-pane-menu-error) { color: var(--ct-ink); }
-.overlay-layer:not([data-chat-tone=classic]) .drawer-pane-menu .dd-option:is(.is-selected,:active) { background: var(--ct-chip); }
-.overlay-layer[data-chat-tone=light] .drawer-pane-menu .dd-check { color: #17613e; }
-.app:not([data-chat-tone=classic]) > .windowbar { --win-edge-fill: var(--ct-bar); background: var(--ct-bar); }
-.app:not([data-chat-tone=classic]) > .windowbar :is(.lens-toggle, .win-tab, .wt-caret, .wt-sep, .win-panes) { color: var(--ct-ink); }
-.app:not([data-chat-tone=classic]) > .windowbar .win-tab:not(.project-home-tab) { background: var(--shell-hover); border-color: var(--ct-field-line); }
-.app:not([data-chat-tone=classic]) > .windowbar .win-tab.active {
+.overlay-layer[data-chat-tone] .drawer-pane-menu :is(.dd-option, .drawer-pane-menu-empty, .drawer-pane-menu-error) { color: var(--ct-ink); }
+.overlay-layer[data-chat-tone] .drawer-pane-menu .dd-option:is(.is-selected,:active) { background: var(--ct-chip); }
+.overlay-layer:is([data-chat-tone=light], [data-chat-tone=pure]) .drawer-pane-menu .dd-check { color: #17613e; }
+.app[data-chat-tone] > .windowbar { --win-edge-fill: var(--ct-bar); background: var(--ct-bar); }
+.app[data-chat-tone] > .windowbar :is(.lens-toggle, .win-tab, .wt-caret, .wt-sep, .win-panes) { color: var(--ct-ink); }
+.app[data-chat-tone] > .windowbar .win-tab:not(.project-home-tab) { background: var(--shell-hover); border-color: var(--ct-field-line); }
+.app[data-chat-tone] > .windowbar .win-tab.active {
   background: var(--shell-selected); color: var(--shell-action); box-shadow: inset 0 0 0 1px var(--shell-action);
 }
 
-/* Drawer. Both levels use the same highlight when a session or project is current. */
-.app:not([data-chat-tone=classic]) #session-drawer :is(.drawer-brand-wordmark, .drawer-bind, .session-section-title,
-  .session-window-row, .session-window-actions button, .drawer-orphan-cwd) { color: var(--ct-ink); }
-.app:not([data-chat-tone=classic]) #session-drawer :is(.drawer-settings, .drawer-reload, .drawer-section-heading,
+/* Drawer. The current row owns the fill. Its parent keeps a plain title. */
+.app[data-chat-tone] #session-drawer :is(.drawer-brand-wordmark, .drawer-bind, .session-section-title,
+  .drawer-orphan-cwd) { color: var(--ct-ink); }
+.app[data-chat-tone] #session-drawer .session-window-row { color: var(--ct-chip-ink); }
+.app[data-chat-tone] #session-drawer :is(.drawer-settings, .drawer-reload, .drawer-section-heading,
   .drawer-empty, .drawer-orphans-head, .drawer-orphans-hint, .drawer-orphan-time, .drawer-orphan-msg,
-  .workspace-load-error, .session-section-icon, .session-window-empty, .session-window-actions small) { color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) #session-drawer :is(.drawer-bind-footer, .drawer-orphans, .drawer-orphan-row, .session-section) { border-color: var(--ct-line); }
-.app:not([data-chat-tone=classic]) #session-drawer .session-window-list { background: color-mix(in srgb, var(--ct-ink) 4%, transparent); }
-.app:not([data-chat-tone=classic]) #session-drawer :is(.session-section-title[aria-current], .session-section-new[aria-current],
-  .session-section.is-current .session-section-title, .session-section.is-current .session-section-icon) { color: var(--shell-action); }
-.app:not([data-chat-tone=classic]) #session-drawer :is(.session-section-toggle, .session-window-row.is-current button) { color: inherit; }
-.app:not([data-chat-tone=classic]) #session-drawer :is(.session-window-row.is-current, .session-window-pane-trigger.is-open, .drawer-orphan-btn) {
+  .workspace-load-error, .session-section-icon, .session-window-empty, .session-window-actions small,
+  .session-window-actions button) { color: var(--shell-muted); }
+.app[data-chat-tone] #session-drawer :is(.drawer-bind-footer, .drawer-orphans, .drawer-orphan-row, .session-section) { border-color: var(--ct-line); }
+.app[data-chat-tone] #session-drawer .session-window-list { background: transparent; }
+.app[data-chat-tone] #session-drawer .session-section-toggle { color: inherit; }
+.app[data-chat-tone] #session-drawer :is(.session-section-title[aria-current], .session-section-new[aria-current],
+  .session-section.is-current .session-section-icon, .session-window-row.is-current button) { color: var(--ct-ink); }
+.app[data-chat-tone] #session-drawer .session-section-header:has([aria-current]),
+.app[data-chat-tone] #session-drawer .session-window-row.is-current {
+  color: var(--ct-ink); background: var(--shell-selected); font-weight: 600;
+}
+.app[data-chat-tone] #session-drawer :is(.session-window-pane-trigger.is-open, .drawer-orphan-btn) {
   color: var(--shell-action); background: var(--shell-selected);
 }
-.app:not([data-chat-tone=classic]) #session-drawer[data-navigation=desktop] :is(.session-window-row:not(.is-current), .session-section-header, .session-window-actions button):hover {
-  background: var(--shell-hover) !important;
-}
-.app:not([data-chat-tone=classic]) #session-drawer[data-navigation=desktop] :is(.drawer-section-heading, .session-window-actions) button:enabled:hover { color: var(--ct-ink); }
-.app:not([data-chat-tone=classic]) :is(#session-drawer,.topbar) .terminal-session-backend-badge { color: var(--shell-blue); }
-.app[data-chat-tone=light] #session-drawer .drawer-brand-wordmark span { background-image: linear-gradient(95deg, #036859, #087344); }
-.app[data-chat-tone=light] #session-drawer .drawer-bind svg { color: var(--shell-green); }
+.app[data-chat-tone] #session-drawer .drawer-orphan-agent { color: var(--ct-ink); background: var(--ct-chip-2); }
+.app[data-chat-tone] #session-drawer :is(.workspace-load-error button, .drawer-bind svg:last-child) { color: var(--shell-action); }
+.app[data-chat-tone] #session-drawer[data-navigation=desktop] :is(.drawer-section-heading, .session-window-actions) button:enabled:hover { color: var(--ct-ink); }
+.app[data-chat-tone] :is(#session-drawer,.topbar) .terminal-session-backend-badge { color: var(--shell-blue); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) #session-drawer .drawer-brand-wordmark span { background-image: linear-gradient(95deg, #036859, #087344); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) #session-drawer .drawer-bind svg { color: var(--shell-green); }
 
 /* Project home. Restrict project variables to the page, away from tool sheets. */
-.app:not([data-chat-tone=classic]) .project-content {
+.app[data-chat-tone] .project-content {
   color: var(--ct-ink); background: var(--ct-bg);
   --project-muted: var(--shell-muted);
   --project-line: var(--ct-chip-line);
@@ -84,34 +100,52 @@
   --project-selected: var(--shell-selected);
   --project-primary: var(--shell-selected);
 }
-.app:not([data-chat-tone=classic]) .project-content .project-resource-card { background: var(--project-field); border-color: var(--project-line); }
-.app:not([data-chat-tone=classic]) .project-content :is(.project-resource-add, .project-description button, .project-attention) { color: var(--shell-action); }
-.app:not([data-chat-tone=classic]) .project-content :is(.project-description p, .project-content-footer, .project-resource-menu:active svg) { color: var(--ct-ink); }
+.app[data-chat-tone] .project-content .project-resource-card { background: var(--project-field); border-color: var(--project-line); }
+.app[data-chat-tone] .project-content :is(.project-resource-add, .project-description button, .project-attention) { color: var(--shell-action); }
+.app[data-chat-tone] .project-content :is(.project-description p, .project-content-footer, .project-resource-menu:active svg) { color: var(--ct-ink); }
 .app[data-chat-tone] .project-content :is(.project-resource-description, .project-resource-time,
   .project-resource-status:not(.inbox-chip,.idle), .project-resource-empty) { color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) .project-content :is(.project-resource-status.idle, .git-ahead) { color: var(--shell-green); }
-.app[data-chat-tone=light] .project-content :is(.git-behind,.project-attention[aria-pressed] span:last-child) { color: var(--shell-blue); }
+.app[data-chat-tone] .project-content :is(.project-resource-status.idle, .git-ahead) { color: var(--shell-green); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content :is(.git-behind,.project-attention[aria-pressed] span:last-child) { color: var(--shell-blue); }
+
+/* Keep status text steady and pulse only the activity indicator. */
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip {
+  animation: none; background: color-mix(in srgb, currentColor 10%, white);
+}
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.done { color: var(--shell-green); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.needs { color: #784807; }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.error { color: var(--ct-err-ink); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.working { color: var(--shell-blue); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.working::before {
+  content: ""; display: inline-block; vertical-align: middle; margin-inline-end: 4px;
+  width: 5px; height: 5px; border-radius: 50%; background: var(--blue);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app:is([data-chat-tone=light], [data-chat-tone=pure]) .project-content .inbox-chip.working::before {
+    animation: tw-blink 1s ease-in-out infinite;
+  }
+}
 
 /* Terminal input follows the shell even when the terminal display is locked dark. */
-.app:not([data-chat-tone=classic]) :is(.pane-draft-head, .dock-mode-label, .bottom-dock .input-history) { color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) .pane-draft-grip::after { background: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) .pane-draft-resize::after { border-color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) .pane-draft-unavailable { color: var(--shell-action); }
-.app:not([data-chat-tone=classic]) .bottom-dock :is(.keybar-key:not(.armed,.locked,:active), .quick-fix:not(.scheduled-shortcut-active,.scheduled-shortcut-alert,[aria-pressed=true])) {
+.app[data-chat-tone] :is(.pane-draft-head, .dock-mode-label, .bottom-dock .input-history) { color: var(--shell-muted); }
+.app[data-chat-tone] .pane-draft-grip::after { background: var(--shell-muted); }
+.app[data-chat-tone] .pane-draft-resize::after { border-color: var(--shell-muted); }
+.app[data-chat-tone] .pane-draft-unavailable { color: var(--shell-action); }
+.app[data-chat-tone] .bottom-dock :is(.keybar-key:not(.armed,.locked,:active), .quick-fix:not(.scheduled-shortcut-active,.scheduled-shortcut-alert,[aria-pressed=true])) {
   color: var(--ct-ink); border-color: var(--ct-field-line); background: var(--ct-chip);
 }
-.app:not([data-chat-tone=classic]) .bottom-dock .quick-fix svg { color: inherit; }
-.app:not([data-chat-tone=classic]) .bottom-dock .quick-fix[aria-pressed=true] { color: var(--shell-blue); background: var(--shell-hover); }
-.app:not([data-chat-tone=classic]) .bottom-dock .input-wrap:not(.recording,.recognizing) { background: var(--ct-field); }
-.app:not([data-chat-tone=classic]) .bottom-dock .input-wrap:not(.recording,.recognizing,:focus-within) { border-color: var(--ct-field-line); }
-.app:not([data-chat-tone=classic]) .bottom-dock .input-text { color: var(--ct-ink); }
-.app:not([data-chat-tone=classic]) .bottom-dock .input-text::placeholder { color: var(--shell-muted); }
-.app:not([data-chat-tone=classic]) .bottom-dock :is(.input-mic:not(.on,.recognizing), .input-send.is-empty, .input-send:disabled) {
+.app[data-chat-tone] .bottom-dock .quick-fix svg { color: inherit; }
+.app[data-chat-tone] .bottom-dock .quick-fix[aria-pressed=true] { color: var(--shell-blue); background: var(--shell-hover); }
+.app[data-chat-tone] .bottom-dock .input-wrap:not(.recording,.recognizing) { background: var(--ct-field); }
+.app[data-chat-tone] .bottom-dock .input-wrap:not(.recording,.recognizing,:focus-within) { border-color: var(--ct-field-line); }
+.app[data-chat-tone] .bottom-dock .input-text { color: var(--ct-ink); }
+.app[data-chat-tone] .bottom-dock .input-text::placeholder { color: var(--shell-muted); }
+.app[data-chat-tone] .bottom-dock :is(.input-mic:not(.on,.recognizing), .input-send.is-empty, .input-send:disabled) {
   color: var(--shell-muted); background: var(--shell-hover);
 }
-.app:not([data-chat-tone=classic]) .bottom-dock .quick-fix:active:not([aria-pressed=true]) { background: var(--shell-hover); }
+.app[data-chat-tone] .bottom-dock .quick-fix:active:not([aria-pressed=true]) { background: var(--shell-hover); }
 .app[data-chat-tone=light] .bottom-dock .quick-cmd { --rgb: 83,74,54; }
 .app[data-chat-tone=light] .bottom-dock .qc-cmd { --rgb: 20,72,133; }
 .app[data-chat-tone=light] .bottom-dock :is(.quick-cmd-win,.qc-reply) { --rgb: 20,86,53; }
-.app[data-chat-tone=light] .bottom-dock .scheduled-shortcut-active { color: var(--shell-action); }
-.app[data-chat-tone=light] .bottom-dock :is(.voice-error, .dock-upload.error .dock-upload-label) { color: var(--ct-err-ink); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .bottom-dock .scheduled-shortcut-active { color: var(--shell-action); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .bottom-dock :is(.voice-error, .dock-upload.error .dock-upload-label) { color: var(--ct-err-ink); }

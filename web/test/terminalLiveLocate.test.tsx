@@ -116,12 +116,12 @@ describe('terminal colour preferences', () => {
     const connection = harness.callbacks;
     const reads = harness.getHistory.mock.calls.length;
     act(() => term.select(0, 0, 3));
-    for (const [tone, background] of [['light','#f4efe1'],['ink','#0e0f0b'],['classic','#1a1b1e']] as const) {
+    for (const [tone, background] of [['light','#f4efe1'],['pure','#ffffff'],['ink','#0e0f0b'],['classic','#1a1b1e']] as const) {
       view.rerender(pane(tone));
       expect(harness.term).toBe(term);
       expect(term.options.theme?.background).toBe(background);
       expect(viewport.style.backgroundColor).toBe(wrap.style.backgroundColor);
-      expect(term.options.minimumContrastRatio).toBe(tone === 'light' ? 4.5 : 1);
+      expect(term.options.minimumContrastRatio).toBe(tone === 'light' || tone === 'pure' ? 4.5 : 1);
       expect(term.buffer.active.getLine(0)?.getCell(0)?.getFgColor()).toBe(1);
       expect(term.getSelection()).toBe('red');
       expect(view.container.querySelector('.xterm-helper-textarea')).toBe(input);

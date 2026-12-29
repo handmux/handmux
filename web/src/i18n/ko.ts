@@ -256,7 +256,8 @@ export default {
   'token.placeholder': 'HANDMUX_TOKEN 붙여넣기',
 
   'settings.chat_tone': '화면 테마',
-  'settings.chat_tone_classic': '클래식 다크',
+  'settings.chat_tone_classic': '그래파이트 다크',
+  'settings.chat_tone_pure': '퓨어 라이트',
   'settings.chat_tone_dusk': '따뜻한 황혼',
   'settings.chat_tone_ink': '웜 골드',
   'settings.chat_tone_light': '웜 크림',

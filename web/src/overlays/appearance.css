@@ -19,7 +19,7 @@
   --dialog-action: #83500d;
   --dialog-secondary: #685d46;
 }
-[data-chat-tone="light"] :is(.settings-page, .settings-card, .standard-tool-panel, .scheduled-overlay-layer,
+:is([data-chat-tone=light], [data-chat-tone=pure]) :is(.settings-page, .settings-card, .standard-tool-panel, .scheduled-overlay-layer,
   .settings-confirm, .auth-logout-dialog, .inbox-panel, .window-transfer-submenu) {
   color-scheme: only light;
   --blue: #165ea8; --green: #186b43; --red: #ac3026;
@@ -42,8 +42,8 @@
 .app .settings-page .settings-page-row-value-good { color: var(--green); }
 .app .settings-page :is(.settings-page-danger-action, .settings-page-row-value-bad) { color: var(--red); }
 .app .settings-page .settings-page-row:is(:disabled,.disabled) { opacity: .55; }
-.app[data-chat-tone=light] .settings-page-alert { background: var(--ct-err-bg); }
-.app[data-chat-tone=light] .settings-page-alert :is(strong, span) { color: var(--ct-err-ink); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .settings-page-alert { background: var(--ct-err-bg); }
+.app:is([data-chat-tone=light], [data-chat-tone=pure]) .settings-page-alert :is(strong, span) { color: var(--ct-err-ink); }
 
 /* Use solid backgrounds even for the translucent Warm Gold chip palette. */
 :is(.app, .chat-tone-surface)[data-chat-tone] :is(.settings-card, .settings-confirm, .auth-logout-dialog,
@@ -104,11 +104,11 @@
   .device-readonly-metadata dt, .origin-remove-devices li span, .auth-secondary) { color: var(--dialog-secondary); }
 [data-chat-tone] .device-sheet :is(.device-readonly-metadata, .device-readonly-field strong,
   .device-id-value, input:not(.device-code-input)) { background: var(--ct-field); color: var(--dialog-text); }
-[data-chat-tone=light] :is(.device-policy-disabled, .device-sheet-note, .device-copy-button, .device-current-badge) {
+:is([data-chat-tone=light], [data-chat-tone=pure]) :is(.device-policy-disabled, .device-sheet-note, .device-copy-button, .device-current-badge) {
   color: var(--dialog-action);
 }
-[data-chat-tone=light] :is(.device-code-error, .device-feedback p, .bind-error, .sheet-error) { color: var(--ct-err-ink); }
-[data-chat-tone=light] .cmd-switch input:not(:checked) ~ .cmd-switch-track { background: #857e70; }
+:is([data-chat-tone=light], [data-chat-tone=pure]) :is(.device-code-error, .device-feedback p, .bind-error, .sheet-error) { color: var(--ct-err-ink); }
+:is([data-chat-tone=light], [data-chat-tone=pure]) .cmd-switch input:not(:checked) ~ .cmd-switch-track { background: #857e70; }
 
 /* Creation and editing controls also appear inside project dialogs. */
 [data-chat-tone] .settings-card :is(.creation-launch, .creation-segments, .bind-session-empty,
@@ -138,6 +138,6 @@
 [data-chat-tone] .agent-history-results .bind-session-row :is(strong,time),
 [data-chat-tone] .agent-history-reason { color: var(--dialog-text); }
 [data-chat-tone] .project-agent-candidate-copy small { color: var(--dialog-secondary); }
-[data-chat-tone=light] .agent-history-badge.bound { color: #573088; }
-[data-chat-tone=light] .agent-history-badge.running { color: #125131; }
-[data-chat-tone=light] .agent-history-badge.pending { color: #714000; }
+:is([data-chat-tone=light], [data-chat-tone=pure]) .agent-history-badge.bound { color: #573088; }
+:is([data-chat-tone=light], [data-chat-tone=pure]) .agent-history-badge.running { color: #125131; }
+:is([data-chat-tone=light], [data-chat-tone=pure]) .agent-history-badge.pending { color: #714000; }

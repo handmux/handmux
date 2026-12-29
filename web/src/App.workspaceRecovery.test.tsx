@@ -3245,16 +3245,18 @@ describe('App management dimensions', () => {
     await flush();
     fireEvent.click(screen.getByRole('button',{name:/外观主题/}));
     const group = within(screen.getByRole('group',{name:'外观主题'}));
-    expect(group.getAllByRole('button')).toHaveLength(4);
+    expect(group.getAllByRole('button')).toHaveLength(5);
     const toggle = screen.getByRole('checkbox',{name:'终端始终使用经典深色'});
     fireEvent.click(toggle);
     expect(localStorage.getItem('tw_terminal_classic')).toBe('1');
     fireEvent.click(group.getByRole('button',{name:'暖黄'}));
     check('light','classic');
+    fireEvent.click(group.getByRole('button',{name:'纯净浅色'}));
+    check('pure','classic');
     fireEvent.click(toggle);
-    check('light');
+    check('pure');
     expect(localStorage.getItem('tw_terminal_classic')).toBeNull();
-    fireEvent.click(group.getByRole('button',{name:'经典深色'}));
+    fireEvent.click(group.getByRole('button',{name:'石墨深色'}));
     check('classic');
   });
 

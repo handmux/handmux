@@ -256,7 +256,8 @@ export default {
   'token.placeholder': '貼上 HANDMUX_TOKEN',
 
   'settings.chat_tone': '外觀主題',
-  'settings.chat_tone_classic': '經典深色',
+  'settings.chat_tone_classic': '石墨深色',
+  'settings.chat_tone_pure': '純淨淺色',
   'settings.chat_tone_dusk': '暖夜',
   'settings.chat_tone_ink': '暖金',
   'settings.chat_tone_light': '暖黃',

@@ -16,7 +16,7 @@
   flex: none; width: 44px; justify-content: center; padding: 0; margin-right: 2px; border-radius: 7px;
 }
 #session-drawer .drawer-group-add svg { width: 16px; height: 16px; }
-#session-drawer .drawer-group-add:hover { background: #ffffff14; }
+#session-drawer .drawer-group-add:hover { background: var(--shell-hover, #ffffff14); }
 #session-drawer .drawer-section-count { font-variant-numeric: tabular-nums; font-size: 12px; }
 #session-drawer .session-sections { padding-block: 0 4px; }
 #session-drawer[data-navigation="desktop"] .session-section-header { padding-inline: 12px 2px; }
@@ -38,23 +38,23 @@
 #session-drawer .drawer-bind span { flex: 0 1 auto; overflow-wrap: anywhere; }
 #session-drawer .drawer-bind svg { flex: none; }
 #session-drawer :is(button, [role=button]):focus-visible {
-  outline: 2px solid var(--blue); outline-offset: -3px; border-radius: 8px;
+  outline: 2px solid var(--shell-action, var(--blue)); outline-offset: -3px; border-radius: 8px;
 }
 .drawer-project-menu .sheet-action.danger { margin-top: 8px; }
 
 #session-drawer[data-navigation="desktop"] [data-insert] { position: relative; }
 #session-drawer[data-navigation="desktop"] [data-insert]::after {
   content: ""; position: absolute; inset-inline: 6px; height: 2px;
-  background: var(--blue); pointer-events: none;
+  background: var(--shell-action, var(--blue)); pointer-events: none;
 }
 #session-drawer [data-insert="before"]::after { top: 0; }
 #session-drawer [data-insert="after"]::after { bottom: 0; }
 #session-drawer[data-navigation="desktop"] [draggable=true] { cursor: pointer; }
 #session-drawer[data-navigation="desktop"] .session-window-actions button { cursor: pointer; }
 #session-drawer[data-navigation="desktop"] .session-window-row:not(.is-current):hover,
-#session-drawer[data-navigation="desktop"] .session-section-header:hover { background: #ffffff0c !important; }
+#session-drawer[data-navigation="desktop"] .session-section-header:not(:has([aria-current])):hover { background: var(--shell-hover, #ffffff0c) !important; }
 #session-drawer[data-navigation="desktop"] .session-window-actions button:hover {
-  border-radius: 7px; background: #ffffff14 !important; color: white;
+  border-radius: 7px; background: var(--shell-hover, #ffffff14) !important; color: white;
 }
 @media (hover: hover) and (pointer: fine) {
   #session-drawer[data-navigation="desktop"] .drawer-section-heading button {
@@ -89,7 +89,7 @@
 }
 
 #session-drawer[data-navigation="desktop"] .session-section-header[data-insert="append"] {
-  box-shadow: inset 0 0 0 1px var(--blue);
+  box-shadow: inset 0 0 0 1px var(--shell-action, var(--blue));
   border-radius: 7px;
 }
 #session-drawer[data-navigation="desktop"] [data-insert="append"]::after { display: none; }

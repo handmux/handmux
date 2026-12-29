@@ -33,6 +33,11 @@
   border-radius:10px; color:#e8ecf0; background:#24272cea;
   border:1px solid #ffffff1c; backdrop-filter:blur(12px); transition:opacity .14s;
 }
+/* Leave room before the first message only in panes with a floating toolbar. */
+.conversation-page:has(> .pane-tools button) .chat-scroll {
+  padding-top: 56px;
+  scroll-padding-top: 56px;
+}
 .conversation-page .pane-tools {
   color:var(--ct-ink); background:color-mix(in srgb,var(--ct-bar) 92%,transparent); border-color:var(--ct-chip-line);
 }

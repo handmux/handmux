@@ -498,7 +498,8 @@ export default {
 'token.placeholder': 'Enter Token',
 
   'settings.chat_tone': 'Appearance',
-  'settings.chat_tone_classic': 'Classic Dark',
+  'settings.chat_tone_classic': 'Graphite Dark',
+  'settings.chat_tone_pure': 'Pure Light',
   'settings.chat_tone_dusk': 'Warm Dusk',
   'settings.chat_tone_ink': 'Warm Gold',
   'settings.chat_tone_light': 'Warm Cream',

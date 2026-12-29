@@ -419,18 +419,22 @@ async function check(engine, files, device = 'desktop') {
     const bg=locator=>locator.evaluate(node=>getComputedStyle(node).backgroundColor);
     const canvas=b.locator('.terminal-wrap');
     const terminalNode=await b.locator('.xterm-helper-textarea').elementHandle();
-    for(const [name,tone,base,bar] of [
-      ['经典深色','classic','26, 27, 30','36, 37, 41'],
+    for(const [name,tone,base,bar,terminal=base] of [
+      ['石墨深色','classic','30, 31, 34','23, 24, 26','26, 27, 30'],
+      ['纯净浅色','pure','255, 255, 255','245, 246, 248'],
       ['暖金','ink','14, 15, 11','21, 22, 15'],
       ['暖夜','dusk','21, 17, 9','27, 21, 12'],
       ['暖黄','light','244, 239, 225','236, 227, 208'],
     ]) {
       await themes.getByRole('button',{name}).click();
       await page.locator('.app[data-chat-tone="'+tone+'"]').waitFor();
-      assert.equal(await bg(canvas),'rgb('+base+')');
+      assert.equal(await bg(canvas),'rgb('+terminal+')');
       assert.equal(await bg(a.locator('.chat-view')),'rgb('+base+')');
       assert.equal(await bg(page.locator('.app > .topbar')),'rgb('+bar+')');
-      if(tone!=='classic') assert.equal(await bg(page.locator('#session-drawer')),'rgb('+bar+')');
+      for (const selector of ['#session-drawer', '.drawer-fixed-header']) {
+        assert.equal(await bg(page.locator(selector)),'rgb('+bar+')',tone+' '+selector);
+      }
+      assert.equal(await page.locator('.desktop-sidebar-toggle').evaluate(node=>getComputedStyle(node).boxShadow),'none');
       assert.equal(await page.evaluate(()=>localStorage.getItem('tw_chat_tone')),tone);
     }
     assert.equal(await page.locator('meta[name=theme-color]').getAttribute('content'),'#ece3d0');

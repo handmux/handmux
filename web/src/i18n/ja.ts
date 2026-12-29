@@ -256,7 +256,8 @@ export default {
   'token.placeholder': 'HANDMUX_TOKEN を貼り付け',
 
   'settings.chat_tone': '外観テーマ',
-  'settings.chat_tone_classic': 'クラシックダーク',
+  'settings.chat_tone_classic': 'グラファイトダーク',
+  'settings.chat_tone_pure': 'ピュアライト',
   'settings.chat_tone_dusk': '暖かな夕暮れ',
   'settings.chat_tone_ink': 'ウォームゴールド',
   'settings.chat_tone_light': 'クリーム',

@@ -29,3 +29,24 @@ describe('chat tone overlay surfaces', () => {
     expect(cssRule('.conversation-goal-actions')).toMatch(/background:\s*var\(--ct-overlay\)/);
   });
 });
+
+function luminance(tone, token) {
+  const hex = tone.match(new RegExp('--ct-' + token + ': *#([0-9a-f]{6});', 'i'))?.[1];
+  expect(hex, token).toBeTruthy();
+  const [r, g, b] = hex.match(/../g).map(channel => {
+    const value = parseInt(channel, 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+it.each(['classic', 'pure'])('keeps %s text readable on the conversation and sidebar', name => {
+  const tone = cssRule(`.chat-tone-surface[data-chat-tone="${name}"]`);
+  for (const surface of ['bg', 'bar']) {
+    for (const text of ['ink', 'muted', 'chip-ink', 'accent']) {
+      const a = luminance(tone, surface);
+      const b = luminance(tone, text);
+      expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});

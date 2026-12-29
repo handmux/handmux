@@ -607,7 +607,7 @@ export const setConversationFontSize = (size: number): void => {
 };
 
 // Shared appearance, retaining the original key and default for existing devices.
-export const CHAT_TONES = ['classic', 'dusk', 'ink', 'light'] as const;
+export const CHAT_TONES = ['classic', 'pure', 'dusk', 'ink', 'light'] as const;
 export type ChatTone = typeof CHAT_TONES[number];
 const isChatTone = (value: unknown): value is ChatTone => (
   typeof value === 'string' && (CHAT_TONES as readonly string[]).includes(value)

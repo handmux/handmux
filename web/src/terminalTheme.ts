@@ -32,6 +32,15 @@ const classic = {
   selectionForeground: '#ffffff',
 };
 
+const light = {
+  foreground: '#2c2a20', background: '#f4efe1', cursor: '#6d470e', cursorAccent: '#fffdf6',
+  black: '#20201d', red: '#ab3525', green: '#27642c', yellow: '#805309', blue: '#2459a5',
+  magenta: '#893f8b', cyan: '#106567', white: '#ded7c7', brightBlack: '#706856',
+  brightRed: '#b72825', brightGreen: '#126c40', brightYellow: '#915200', brightBlue: '#115cb6',
+  brightMagenta: '#903775', brightCyan: '#00696c', brightWhite: '#fffdf6',
+  selectionBackground: '#795422', selectionForeground: '#ffffff',
+};
+
 const themes = {
   classic,
   dusk: {
@@ -48,18 +57,17 @@ const themes = {
     magenta: '#dea1eb', cyan: '#7cdaba', white: '#ece6d4', brightBlack: '#a29d85',
     selectionBackground: '#695a30',
   },
-  light: {
-    foreground: '#2c2a20', background: '#f4efe1', cursor: '#6d470e', cursorAccent: '#fffdf6',
-    black: '#20201d', red: '#ab3525', green: '#27642c', yellow: '#805309', blue: '#2459a5',
-    magenta: '#893f8b', cyan: '#106567', white: '#ded7c7', brightBlack: '#706856',
-    brightRed: '#b72825', brightGreen: '#126c40', brightYellow: '#915200', brightBlue: '#115cb6',
-    brightMagenta: '#903775', brightCyan: '#00696c', brightWhite: '#fffdf6',
-    selectionBackground: '#795422', selectionForeground: '#ffffff',
+  light,
+  pure: {
+    ...light,
+    foreground: '#20232a', background: '#ffffff', cursor: '#155ebb', cursorAccent: '#ffffff',
+    black: '#20232a', white: '#e2e6eb', brightBlack: '#626977', brightWhite: '#ffffff',
+    selectionBackground: '#155ebb',
   },
 } satisfies Record<ChatTone, ITheme>;
 
 export function terminalAppearance(tone: ChatTone) {
   // Full-colour output can carry a dark terminal's near-white text onto paper.
   // xterm adjusts only the painted glyph, leaving the underlying ANSI cells intact.
-  return { theme: themes[tone], minimumContrastRatio: tone === 'light' ? 4.5 : 1 };
+  return { theme: themes[tone], minimumContrastRatio: tone === 'light' || tone === 'pure' ? 4.5 : 1 };
 }

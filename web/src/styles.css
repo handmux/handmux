@@ -1252,7 +1252,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .session-sections { width:100%; margin:0; padding:4px 0 20px; }
 .session-section { margin:0; padding:0; }
 .session-section + .session-section { border-top:.5px solid rgba(235,235,245,.12); }
-.session-section-header { height:44px; display:flex; align-items:center; padding:0 12px; background:transparent !important; box-shadow:none !important; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.session-section-header { height:44px; display:flex; align-items:center; padding:0 12px; background:transparent; box-shadow:none !important; cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .session-section-toggle { flex:none; display:grid; place-items:center; width:28px; height:40px; margin-left:2px; padding:0; border:0; background:transparent !important; box-shadow:none !important; color:rgba(255,255,255,.76); -webkit-tap-highlight-color:transparent; }
 .session-section-toggle svg { width:12px; height:12px; transition:transform .22s cubic-bezier(.22,.8,.25,1); }
 .session-section-toggle:not(.is-open) svg { transform:rotate(-90deg); }
@@ -3186,10 +3186,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .md-table-scroll {
   max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
   background:
-    linear-gradient(to right, #0b0f14 30%, rgba(11,15,20,0)),
-    linear-gradient(to left, #0b0f14 30%, rgba(11,15,20,0)),
-    radial-gradient(farthest-side at 0 50%, rgba(0,0,0,.82), rgba(0,0,0,0)),
-    radial-gradient(farthest-side at 100% 50%, rgba(0,0,0,.82), rgba(0,0,0,0));
+    linear-gradient(to right, var(--table-ground, #0b0f14) 30%, transparent),
+    linear-gradient(to left, var(--table-ground, #0b0f14) 30%, transparent),
+    radial-gradient(farthest-side at 0 50%, var(--table-shadow, rgba(0,0,0,.82)), transparent),
+    radial-gradient(farthest-side at 100% 50%, var(--table-shadow, rgba(0,0,0,.82)), transparent);
   background-repeat: no-repeat;
   background-size: 30px 100%, 30px 100%, 22px 100%, 22px 100%;
   background-attachment: local, local, scroll, scroll;
@@ -3831,15 +3831,24 @@ button.cmd-text { background: none; border: none; text-align: left; }
   --ct-code-bg:#0f0b06; --ct-line:#2a2115;
   --ct-err-bg:rgba(255,120,90,.16); --ct-err-ink:#ff9a80;
 }
-/* Classic matches the original charcoal terminal and blue controls. */
+/* Graphite keeps the saved classic key. */
 .app[data-chat-tone="classic"], .chat-tone-surface[data-chat-tone="classic"] {
-  --ct-bg:#1a1b1e; --ct-ink:#f2f2f7; --ct-muted:#aaaeb8;
-  --ct-me-bg:linear-gradient(180deg,#294767,#233c55); --ct-me-ink:#f2f7ff;
-  --ct-chip:#303136; --ct-chip-2:#383b42; --ct-chip-line:#494b52;
-  --ct-chip-ink:#c7ced8; --ct-body:#232427; --ct-overlay:#232427;
-  --ct-accent:#70b5ff; --ct-bar:#242529; --ct-field:#1b1c1f; --ct-field-line:#41444b;
-  --ct-code-bg:#141519; --ct-line:#3a3b40;
+  --ct-bg:#1e1f22; --ct-ink:#eceef2; --ct-muted:#a1a7b1;
+  --ct-me-bg:#303a48; --ct-me-ink:#f0f5ff;
+  --ct-chip:#282a2d; --ct-chip-2:#30343a; --ct-chip-line:#35373c;
+  --ct-chip-ink:#ced3dd; --ct-body:#25262a; --ct-overlay:#25262a;
+  --ct-on-accent:#17181a; --ct-accent:#85b9ff; --ct-bar:#17181a; --ct-field:#232529; --ct-field-line:#42454c;
+  --ct-code-bg:#18191c; --ct-line:#37393e;
   --ct-err-bg:rgba(255,69,58,.14); --ct-err-ink:#ff817a;
+}
+.app[data-chat-tone="pure"], .chat-tone-surface[data-chat-tone="pure"] {
+  --ct-bg:#ffffff; --ct-ink:#20232a; --ct-muted:#626977;
+  --ct-me-bg:#eaf1fc; --ct-me-ink:#1d304b;
+  --ct-chip:#f0f2f5; --ct-chip-2:#e5e9ef; --ct-chip-line:#e1e4e9;
+  --ct-chip-ink:#454e5a; --ct-body:#f5f6f8; --ct-overlay:#ffffff;
+  --ct-accent:#155ebb; --ct-bar:#f5f6f8; --ct-field:#ffffff; --ct-field-line:#d5d9df;
+  --ct-code-bg:#f6f7f9; --ct-line:#e2e5ea;
+  --ct-err-bg:rgba(200,60,40,.1); --ct-err-ink:#b23a2b;
 }
 /* ---- 暖金 ink (the LANDING brand: warm olive-black + cream + golden bubble) ---- */
 .app[data-chat-tone="ink"], .chat-tone-surface[data-chat-tone="ink"] {
@@ -3852,7 +3861,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   --ct-code-bg:rgba(255,240,200,.06); --ct-line:rgba(255,230,180,.1);
   --ct-err-bg:rgba(255,120,90,.16); --ct-err-ink:#ff9a80;
 }
-/* ---- 暖黄 light (warm cream paper + golden accent — the only light tone) ---- */
+/* ---- 暖黄 light (warm cream paper + golden accent — warm light) ---- */
 .app[data-chat-tone="light"], .chat-tone-surface[data-chat-tone="light"] {
   --ct-bg:#f4efe1; --ct-ink:#2c2a20; --ct-muted:#8a8266;
   --ct-me-bg:linear-gradient(180deg,#eeddba,#e6d3ae); --ct-me-ink:#3a3320;
@@ -3891,7 +3900,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   width: min(100%, 330px); min-height: 48px; border: 0; border-radius: 13px;
   font-size: 16px; font-weight: 650; flex: 0 0 auto; touch-action: manipulation;
 }
-.codex-managed-guide-primary { background: var(--ct-accent); color: #fff; }
+.codex-managed-guide-primary { background: var(--ct-accent); color: var(--ct-on-accent, #fff); }
 .codex-managed-guide-primary:disabled { opacity: .55; }
 .codex-managed-guide-secondary { margin-top: 10px; background: var(--ct-chip); color: var(--ct-ink); }
 .codex-managed-guide-primary:active, .codex-managed-guide-secondary:active { filter: brightness(1.08); }
@@ -4253,7 +4262,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-md ul, .chat-md ol { margin: 0 0 .5333333333333333em; padding-left: 1.3em; }
 .chat-md a { color: var(--ct-accent); }
 /* Bubbles strip images (alt text survives — see markdown.ts); no img rules needed. */
-.chat-md blockquote { margin: 0 0 .5333333333333333em; padding: 2px 10px; border-left: 3px solid var(--ct-line); color: var(--ct-dim, #9fb0c0); }
+.chat-md blockquote { margin: 0 0 .5333333333333333em; padding: 2px 10px; border-left: 3px solid var(--ct-line); color: var(--ct-chip-ink); }
 .chat-md blockquote p { margin: .4em 0; }
 .chat-md input[type="checkbox"] { margin-right: 6px; vertical-align: middle; }
 .chat-md code { background: var(--ct-code-bg); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
@@ -4278,6 +4287,11 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-md thead tr:first-child > th:last-child { padding-right: 40px; }
 .chat-md .doc-code-scroll > pre { background: transparent; padding: 10px; }
 .chat-md pre code { background: none; padding: 0; }
+.chat-md .md-table-scroll {
+  --table-ground: var(--ct-bg);
+  --table-shadow: color-mix(in srgb, var(--ct-ink) 15%, transparent);
+}
+.chat-md th { background: var(--ct-chip); }
 .chat-md table { max-width: 100%; border-collapse: collapse; margin: 0 0 .5333333333333333em; }
 .chat-md tr:has(> :nth-child(2):last-child) { --chat-column-limit: 50cqi; }
 .chat-md th, .chat-md td {
@@ -4388,9 +4402,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .tool-sheet-mode-val { font-size: 15px; font-weight: 500; color: var(--ct-ink); }
 .tool-sheet-state { flex: none; font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 10px; }
 .tool-sheet-state.ok { color: #7ee0a3; background: rgba(48,209,88,.14); }
-.tool-sheet-state.err { color: #ff9086; background: rgba(255,69,58,.16); }
+.tool-sheet-state.err { color: var(--ct-err-ink); background: var(--ct-err-bg); }
 .tool-sheet-state.run { color: var(--ct-accent); background: rgba(244,168,76,.16); }
 .tool-sheet-state.idle { color: var(--ct-muted); background: var(--ct-chip-2); }
+:is([data-chat-tone=light], [data-chat-tone=pure]) .tool-sheet-state.ok { color: #17613e; }
+[data-chat-tone=light] .tool-sheet-state.run { color: #784807; }
+[data-chat-tone=light] .tool-sheet-state.idle { color: #61573e; }
 .tool-sheet-cmd {
   margin: 0; padding: 11px 13px; border-radius: 10px;
   background: var(--ct-code-bg); color: var(--ct-ink);
@@ -4522,8 +4539,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
    light conversation tone must retain its own dark text even when the OS is
    dark; otherwise this media query makes it low-contrast on cream surfaces. */
 @media (prefers-color-scheme: dark) {
-  .app:not([data-chat-tone="light"]) .chat-turn-error { color: #ffb4ab; background: rgba(255, 180, 171, 0.12); }
-  .app:not([data-chat-tone="light"]) .chat-turn-notice.is-warning { color: #ffd180; background: rgba(255, 209, 128, 0.10); }
+  .app:not([data-chat-tone="light"], [data-chat-tone="pure"]) .chat-turn-error { color: #ffb4ab; background: rgba(255, 180, 171, 0.12); }
+  .app:not([data-chat-tone="light"], [data-chat-tone="pure"]) .chat-turn-notice.is-warning { color: #ffd180; background: rgba(255, 209, 128, 0.10); }
 }
 
 /* Thinking — muted, smaller, readable but visually de-emphasized vs. real bubbles. */
@@ -4604,7 +4621,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .chat-answer-review .chat-gate-opt { opacity: 1; flex-shrink: 0; }
 .chat-answer-review .chat-gate-opt-label { display: block; overflow: visible; white-space: pre-wrap; }
-.chat-gate-btn.primary { background: var(--ct-accent); color: #fff; }
+.chat-gate-btn.primary { background: var(--ct-accent); color: var(--ct-on-accent, #fff); }
 .chat-gate-btn.primary:disabled { background: var(--ct-chip-2); color: var(--ct-muted); }
 .chat-gate-btn:active { filter: brightness(1.08); }
 .chat-gate-btn.primary:not(:disabled):active { filter: brightness(1.1); }
@@ -4990,7 +5007,7 @@ textarea.chat-answer-text { field-sizing: content; }
 .cc-attach svg, .cc-send svg { width: 20px; height: 20px; display: block; }
 .cc-attach { flex: none; background: transparent; color: var(--ct-chip-ink); margin-left: -7px; }
 .cc-attach:active { background: var(--ct-chip-2); }
-.cc-send { background: var(--ct-accent); color: #fff; }
+.cc-send { background: var(--ct-accent); color: var(--ct-on-accent, #fff); }
 .cc-send:disabled { background: var(--ct-chip-2); color: var(--ct-muted); }
 .cc-send:not(:disabled):active { filter: brightness(1.1); }
 .cc-stop { background: #e5484d; }
@@ -5124,6 +5141,14 @@ textarea.chat-answer-text { field-sizing: content; }
 }
 .cc-context-copy-icon.copied { color: #34c759; }
 .cc-context-copy-icon svg { width: 15px; height: 15px; display: block; }
+/* Keep quick replies neutral, leaving scheduled exceptions and running timers distinct. */
+.app:is([data-chat-tone="classic"], [data-chat-tone="pure"]) .chat-composer { background: var(--ct-bg); }
+.app:is([data-chat-tone="classic"], [data-chat-tone="pure"]) :is(.cc-quick, .bottom-dock) :is(.quick-cmd, .scheduled-shortcut-neutral, .idea-entry) {
+  color: var(--ct-chip-ink); background: var(--ct-chip); border-color: var(--ct-chip-line);
+}
+.app:is([data-chat-tone="classic"], [data-chat-tone="pure"]) :is(.cc-quick, .bottom-dock) :is(.quick-cmd, .scheduled-shortcut-neutral, .idea-entry):active {
+  color: var(--ct-ink); background: var(--ct-chip-2);
+}
 /* The quick-reply chips reuse the terminal dock's .quick-cmd tints, which are tuned for a dark ground
    (full-luminance green/blue/grey text). On the 暖白 tone that text washes out on white, so darken each
    tint toward ink while keeping its hue. (Dark tones keep the original bright-on-dark chips.) */
@@ -5318,7 +5343,7 @@ textarea.chat-answer-text { field-sizing: content; }
   min-width: 58px; min-height: 34px; padding: 0 10px; border: 0; border-radius: 9px;
   background: var(--ct-chip-2); color: var(--ct-ink); font-size: 12px; font-weight: 600;
 }
-.conversation-goal-actions button.primary { background: var(--ct-accent); color: #fff; }
+.conversation-goal-actions button.primary { background: var(--ct-accent); color: var(--ct-on-accent, #fff); }
 .conversation-goal-actions button.destructive { color: var(--danger, #d34b45); }
 .conversation-goal-actions button:disabled { opacity: .48; }
 .conversation-goal-actions.is-action-list {

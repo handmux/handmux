@@ -495,7 +495,8 @@ export default {
   'token.placeholder': '输入 Token',
 
   'settings.chat_tone': '外观主题',
-  'settings.chat_tone_classic': '经典深色',
+  'settings.chat_tone_classic': '石墨深色',
+  'settings.chat_tone_pure': '纯净浅色',
   'settings.chat_tone_dusk': '暖夜',
   'settings.chat_tone_ink': '暖金',
   'settings.chat_tone_light': '暖黄',
