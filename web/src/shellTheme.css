@@ -27,7 +27,7 @@
 .app:not([data-chat-tone=classic]) .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover,
 .app:not([data-chat-tone=classic]) #desktop-window-slot button:is(:hover,[aria-expanded=true]) { background: var(--shell-hover); }
 .app:not([data-chat-tone=classic]) .topbar :is(.topbar-icon, .desktop-sidebar-toggle)[aria-pressed=true] {
-  color: var(--shell-action); background: var(--shell-selected); box-shadow: inset 0 -2px var(--shell-action);
+  color: var(--shell-action); background: var(--shell-selected);
 }
 .app:not([data-chat-tone=classic]) .topbar::after,
 .app:not([data-chat-tone=classic]) .topbar .inbox-btn::after { border-color: color-mix(in srgb, var(--ct-ink) 23%, transparent); }

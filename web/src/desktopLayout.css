@@ -139,7 +139,6 @@ body:has(.desktop-layout) :is(.inbox-panel, .settings-card.usage-card) {
 .app > .topbar .topbar-icon[aria-pressed=true] {
   color: #81b9ff;
   background: #398cff1f;
-  box-shadow: inset 0 -2px #81b9ff;
 }
 .file-sheet.desktop-tool-sheet {
   inset: var(--tool-top, 46px) 0 0 auto;
