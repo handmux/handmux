@@ -3,14 +3,14 @@ import { t } from '../i18n';
 import { overlayStackActive } from '../overlays/overlayStack';
 
 const preference = 'tw_desktop_tool_width';
-const min = 320;
-const minWorkspaceWidth = 320;
-const clamp = (value: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
+export const minToolWidth = 320;
+export const minWorkspaceWidth = 320;
+const clamp = (value: number, max: number) => Math.max(minToolWidth, Math.min(max, Math.round(value)));
 
 function initialWidth() {
   try {
     const value = Number(localStorage.getItem(preference));
-    if (value >= min && Number.isSafeInteger(value)) return value;
+    if (value >= minToolWidth && Number.isSafeInteger(value)) return value;
   } catch { /* Private browsing. */ }
   return 440;
 }
@@ -18,7 +18,7 @@ function initialWidth() {
 export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; toggle: () => void }) {
   const [preferred, setPreferred] = useState(initialWidth);
   const [area, setArea] = useState(0);
-  const max = Math.max(min, area - minWorkspaceWidth);
+  const max = Math.max(minToolWidth, area - minWorkspaceWidth);
   const [preview, setPreview] = useState<number>();
   const drag = useRef<{ x: number; width: number }>();
   const width = clamp(preview ?? preferred, max);
@@ -76,7 +76,7 @@ export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; to
   };
   return <div className="desktop-tool-divider">
     <div role="separator" title={label} aria-description={label} onDoubleClick={toggle} tabIndex={0} aria-orientation="vertical"
-      aria-label={t('tools.resize')} aria-valuemin={min} aria-valuemax={expanded ? area : max} aria-valuenow={expanded ? area : width}
+      aria-label={t('tools.resize')} aria-valuemin={minToolWidth} aria-valuemax={expanded ? area : max} aria-valuenow={expanded ? area : width}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -102,7 +102,7 @@ export function DesktopToolDivider({ expanded, toggle }: { expanded: boolean; to
           if (!event.repeat) toggle();
           return;
         }
-        const next = {ArrowLeft: width + 16, ArrowRight: width - 16, Home: min, End: max}[event.key];
+        const next = {ArrowLeft: width + 16, ArrowRight: width - 16, Home: minToolWidth, End: max}[event.key];
         if (typeof next !== 'number') return;
         event.preventDefault();
         if (expanded) toggle();

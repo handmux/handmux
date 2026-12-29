@@ -46,6 +46,7 @@
 .desktop-layout .topbar :is(.topbar-icon, .session-name, .desktop-sidebar-toggle):hover { background: #ffffff10; }
 .desktop-layout #session-drawer {
   width: var(--sidebar-width);
+  max-width: none;
   padding-top: 0;
 }
 .desktop-layout #session-drawer[data-desktop-mode="pinned"] {
@@ -152,10 +153,17 @@ body:has(.desktop-layout) :is(.inbox-panel, .settings-card.usage-card) {
   width: 0;
   z-index: calc(var(--z-overlay-page-notice) - 1);
 }
-.desktop-tool-divider [role=separator] {
+.desktop-sidebar-divider {
+  position: fixed;
+  inset: var(--caption-height) auto 0 var(--sidebar-width);
+  width: 0;
+  z-index: calc(var(--z-overlay-drawer) + 1);
+}
+.app[data-device="tablet"] .desktop-sidebar-divider [role=separator] { inset-inline: -10px; }
+:is(.desktop-tool-divider, .desktop-sidebar-divider) [role=separator] {
   position: absolute; inset: 0 -5px; cursor: col-resize; touch-action: none;
 }
-.desktop-tool-divider [role=separator]:is(:hover, :focus-visible, :active) {
+:is(.desktop-tool-divider, .desktop-sidebar-divider) [role=separator]:is(:hover, :focus-visible, :active) {
   background: linear-gradient(90deg, transparent 40%, #81b9ff 40% 60%, transparent 60%);
 }
 .app[data-tool-expanded] .desktop-tool-divider [role=separator] {

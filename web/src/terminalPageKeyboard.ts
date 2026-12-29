@@ -30,7 +30,7 @@ export function shouldRouteTerminalPageKey(event: TerminalPageKeyboardEvent): bo
   if (event.defaultPrevented || event.isComposing || isBrowserFunctionKey(event)) return false;
   const target = event.target;
   if (!(target instanceof Element)) return true;
-  if (target.closest('.xterm-helper-textarea, .upload-progress, .inline-request, .settings-page, .conversation-page button, .desktop-tool-sheet, .desktop-tool-divider, .pane-tools, .pane-layers, .pane-divider, .pane-menu, .pane-draft, .pane-draft-trigger')) return false;
+  if (target.closest('.xterm-helper-textarea, .upload-progress, .inline-request, .settings-page, .conversation-page button, .desktop-tool-sheet, .desktop-tool-divider, .desktop-sidebar-divider, .pane-tools, .pane-layers, .pane-divider, .pane-menu, .pane-draft, .pane-draft-trigger')) return false;
   // Preserve native button activation and keyboard traversal in the persistent navigation.
   if (target.closest('.desktop-layout #session-drawer, .app > .topbar') &&
       ['Enter', ' ', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key ?? '')) return false;

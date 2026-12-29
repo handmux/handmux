@@ -303,7 +303,8 @@ export default {
   'drawer.panesEmpty': '利用できる分割がありません',
   'drawer.paneSwitcher': '分割を切り替え',
   'drawer.unbind': 'この端末から削除',
-  'drawer.bind': 'ターミナルを追加',
+  'drawer.resize': 'サイドバーの幅を調整',
+  'drawer.bind': '独立したセッションを追加',
   'drawer.logout': 'ログアウト',
   'windowbar.newWindow': '新規ウィンドウ',
 
@@ -387,7 +388,7 @@ export default {
   'project.terminal.adoptEmptyHint': '既存の通常のターミナルペインがここに表示されます。',
   'project.terminal.adoptUnavailable': '移動できるターミナルを読み込めません。接続を確認して再試行してください。',
   'project.terminal.adoptChanged': 'ターミナルまたはペインの位置が変わりました。一覧を更新して選び直してください。',
-  'bind.title': 'ターミナルを追加',
+  'bind.title': '独立したセッションを追加',
   'bind.agentName': '名前',
   'bind.sessionName': 'ターミナル名',
   'bind.pickSession': 'この端末に追加するターミナルを選択',

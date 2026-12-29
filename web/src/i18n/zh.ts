@@ -516,7 +516,8 @@ export default {
   'drawer.panesEmpty': '没有可用的分屏',
   'drawer.paneSwitcher': '切换分屏',
   'drawer.unbind': '从本机移除',
-  'drawer.bind': '添加终端',
+  'drawer.resize': '调整左侧栏宽度',
+  'drawer.bind': '添加独立会话',
   'drawer.logout': '退出登录',
   'windowbar.newWindow': '新建窗口',
 
@@ -565,7 +566,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '新建终端',
   'bind.createAgent': '新建 Agent',
-  'bind.title': '添加终端',
+  'bind.title': '添加独立会话',
   'bind.agentName': '名称',
   'bind.sessionName': '终端名称',
   'bind.pickSession': '选择要添加到本机的终端',

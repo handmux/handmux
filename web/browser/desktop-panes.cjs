@@ -358,6 +358,31 @@ async function check(engine, files, device = 'desktop') {
     await type(b,'d');
     assert.deepEqual(writes.at(-1),{path:'/api/input',pane:'%2',hex:'64'});
     assert.deepEqual(errors,[]);
+    const sidebar=page.getByRole('separator',{name:'调整左侧栏宽度'});
+    const checkSidebar=async width=>{
+      await page.waitForFunction(w=>document.querySelector('#session-drawer').offsetWidth===w &&
+        document.querySelector('.app > .topbar').getBoundingClientRect().left===w,width);
+      assert.equal(await sidebar.getAttribute('aria-valuenow'),String(width));
+    };
+    assert.equal(await page.locator('.drawer-add-session').innerText(),'添加独立会话');
+    await checkSidebar(310);
+    await sidebar.hover();
+    await page.mouse.down();
+    await page.mouse.move(600,350,{steps:5});
+    await page.mouse.up();
+    await checkSidebar(480);
+    await page.setViewportSize({width:1024,height:740});
+    await checkSidebar(384);
+    await page.setViewportSize({width:1820,height:740});
+    await checkSidebar(480);
+    await sidebar.press('Home');
+    await checkSidebar(268);
+    await sidebar.press('ArrowRight');
+    await checkSidebar(284);
+    await sidebar.dblclick();
+    await checkSidebar(310);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('tw_desktop_sidebar_width')),null);
+    assert.deepEqual(errors,[]);
     console.log(engine.name(),{dualOutputMs:dual,mixedOutputMs:mixed,keyRequestMs:latencies,opens});
   } catch (error) {
     console.error({engine:engine.name(),state:await page.locator('.terminal.desktop-input').evaluateAll(nodes=>nodes.map(node=>[node.className,node.clientWidth,node.clientHeight])),errors,opens,writes,body:(await page.locator('body').innerText()).slice(0,400)});

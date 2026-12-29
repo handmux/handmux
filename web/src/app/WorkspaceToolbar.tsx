@@ -1,4 +1,5 @@
 import { WorkspaceTopBar } from '../layout/WorkspaceTopBar.js';
+import { DesktopSidebarDivider } from '../components/DesktopSidebarDivider';
 import { DesktopToolDivider } from '../components/DesktopToolDivider';
 import { t } from '../i18n';
 import { terminalSessionLabel } from '../terminalSessions.js';
@@ -90,6 +91,7 @@ export function WorkspaceToolbar({ inbox, inboxState, inboxNavigation, settings,
             </button>
           )}
       />
+      {layout.wide && <DesktopSidebarDivider pinned={layout.mode === 'pinned'} />}
       {activeTool && <DesktopToolDivider expanded={toolExpanded} toggle={tools.toggleExpanded} />}
       {recovery.pending && !recovery.operation && !recovery.open && !editingWorkspace && !displayWorkspace && (
         <button type="button" className="workspace-restore-hint" onClick={() => openRecovery(drawerMenuRef.current)}>

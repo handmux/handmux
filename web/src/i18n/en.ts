@@ -519,7 +519,8 @@ export default {
   'drawer.panesEmpty': 'No splits available',
   'drawer.paneSwitcher': 'Switch split',
   'drawer.unbind': 'Remove from this device',
-  'drawer.bind': 'Add terminal',
+  'drawer.resize': 'Resize sidebar',
+  'drawer.bind': 'Add standalone session',
   'drawer.logout': 'Log out',
   'windowbar.newWindow': 'New window',
 
@@ -568,7 +569,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': 'New terminal',
   'bind.createAgent': 'New Agent',
-  'bind.title': 'Add terminal',
+  'bind.title': 'Add standalone session',
   'bind.agentName': 'Name',
   'bind.sessionName': 'Terminal name',
   'bind.pickSession': 'Choose a terminal to add to this device',
