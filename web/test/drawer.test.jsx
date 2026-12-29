@@ -1398,6 +1398,26 @@ describe('Unified navigation', () => {
     expect(container.querySelector('[data-project-id]')).toBeNull();
   });
 
+  it('keeps desktop add actions on empty and collapsed headings without toggling them', async () => {
+    localStorage.removeItem('handmux.drawer.bound-projects');
+    const onBind = vi.fn();
+    await render({desktopNavigation:true, bound:[], onBind});
+    expect(container.querySelector('.drawer-bind-footer,.drawer-empty')).toBeNull();
+    expect(container.querySelectorAll('.drawer-section-heading button:disabled')).toHaveLength(2);
+    expect(container.querySelectorAll('.drawer-section-heading .drawer-group-add')).toHaveLength(2);
+    expect(listProjects).not.toHaveBeenCalled();
+    expect(getSessions).not.toHaveBeenCalled();
+    await render({desktopNavigation:true, bound:['main'], onBind});
+    const add = container.querySelector('.drawer-add-session');
+    const toggle = add.previousElementSibling;
+    await act(async()=>toggle.click());
+    await act(async()=>add.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(onBind).toHaveBeenCalledOnce();
+    await act(async()=>container.querySelector('.drawer-add-project').click());
+    expect(listProjects).toHaveBeenCalledTimes(1);
+  });
+
   it('hides empty groups without reading their catalogs until needed', async () => {
     localStorage.removeItem('handmux.drawer.bound-projects');
     await render({bound:[]});

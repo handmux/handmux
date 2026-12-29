@@ -79,6 +79,11 @@
     border-bottom: none;
     background: var(--caption-color);
   }
+  /* Separate the last app tool from Chrome within the reported titlebar area. */
+  .desktop-layout > .topbar::after {
+    content: ""; flex: none; margin-left: 5px; height: min(18px, 65%);
+    border-right: 1px solid #ffffff38; pointer-events: none;
+  }
   .desktop-layout .topbar-icon, .desktop-sidebar-toggle { height: var(--caption-control); }
   .desktop-layout .topbar-icon { width: 40px; border-radius: 8px; }
   .desktop-layout .topbar-icon svg, .desktop-sidebar-toggle svg { width: 18px; height: 18px; }

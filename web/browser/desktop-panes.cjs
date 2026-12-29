@@ -89,6 +89,8 @@ async function check(engine, files, device = 'desktop') {
       await page.locator('.app[data-device="'+device+'"]').waitFor();
       const item=page.locator('.session-window-row[data-window-id="@1"]');
       if (!await page.locator('.drawer.open').count()) await page.locator('.hamburger').first().tap();
+      assert.equal(await page.locator('.drawer-bind-footer .drawer-add-session').innerText(),'添加终端会话');
+      assert.equal(await page.locator('.drawer-group-add').count(),0);
       await item.locator('.session-window-menu').tap();
       const open=page.locator('.window-transfer-open');
       await open.tap();
@@ -376,7 +378,21 @@ async function check(engine, files, device = 'desktop') {
         document.querySelector('.app > .topbar').getBoundingClientRect().left===w,width);
       assert.equal(await sidebar.getAttribute('aria-valuenow'),String(width));
     };
-    assert.equal(await page.locator('.drawer-add-session').innerText(),'添加终端会话');
+    const add=page.getByRole('button',{name:'添加终端会话'});
+    const section=page.locator('.drawer-section-heading').filter({has:add});
+    const counter=section.locator('.drawer-section-count');
+    const opacity=button=>button.evaluate(el=>getComputedStyle(el).opacity);
+    await page.mouse.move(700,400);
+    assert.equal(await page.locator('.drawer-bind-footer').count(),0);
+    assert.equal(await opacity(page.locator('.drawer-add-project')),'1');
+    assert.equal(await opacity(add),'0');
+    const initialCountBox=await counter.boundingBox();
+    await section.hover();
+    assert.equal(await opacity(add),'1');
+    assert.deepEqual(await counter.boundingBox(),initialCountBox);
+    await page.mouse.move(700,400);
+    await add.focus();
+    assert.equal(await opacity(add),'1');
     await checkSidebar(310);
     await sidebar.hover();
     await page.mouse.down();
@@ -394,6 +410,19 @@ async function check(engine, files, device = 'desktop') {
     await sidebar.dblclick();
     await checkSidebar(310);
     assert.equal(await page.evaluate(()=>localStorage.getItem('tw_desktop_sidebar_width')),null);
+    // A browser tab has no native PWA controls. Exercise the overlay CSS with a reserved right inset.
+    await page.evaluate(()=>{
+      const bar=document.querySelector('.desktop-layout > .topbar');
+      if (getComputedStyle(bar,'::after').content!=='none') throw Error('Unexpected divider in browser tab');
+      for(const sheet of document.styleSheets) for(const rule of sheet.cssRules)
+        if(rule instanceof CSSMediaRule && rule.conditionText.includes('window-controls-overlay')) rule.media.mediaText='all';
+      bar.style.setProperty('--caption-right','120px');
+      bar.style.setProperty('--caption-height','36px');
+      const line=getComputedStyle(bar,'::after');
+      const right=bar.querySelector('.browser-entry').getBoundingClientRect().right;
+      if(line.borderRightWidth!=='1px'||parseFloat(line.height)!==18||right>=innerWidth-120)
+        throw Error('Titlebar divider or Chrome control inset missing');
+    });
     assert.deepEqual(errors,[]);
     console.log(engine.name(),{dualOutputMs:dual,mixedOutputMs:mixed,keyRequestMs:latencies,opens});
   } catch (error) {

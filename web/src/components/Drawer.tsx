@@ -145,15 +145,16 @@ function useDrawerGroup(group: 'projects' | 'sessions') {
   return [expanded, setExpanded] as const;
 }
 
-function GroupHeading({ label, count, expanded, onToggle }: {
-  label: string; count: number; expanded: boolean; onToggle: () => void;
+function GroupHeading({ label, count, expanded, onToggle, add }: {
+  label: string; count: number; expanded: boolean; onToggle: () => void; add?: ReactNode;
 }) {
   return <h2 className="drawer-section-heading">
-    <button type="button" aria-expanded={expanded} onClick={onToggle}>
+    <button type="button" disabled={!count} aria-expanded={count ? expanded : undefined} onClick={onToggle}>
       {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
       <span>{label}</span>
       <span className="drawer-section-count">{count}</span>
     </button>
+    {add}
   </h2>;
 }
 
@@ -1289,6 +1290,17 @@ export default function Drawer({
       }}>{t('common.retry')}</button>
     </div>;
   };
+  const addButton = (kind: 'project' | 'session', label: string, action: () => void) => (
+    <button type="button" className={`${desktopNavigation ? 'drawer-group-add' : 'drawer-bind'} drawer-add-${kind}`}
+      aria-label={label} title={desktopNavigation ? label : undefined} onClick={action}>
+      <PlusIcon />{!desktopNavigation && <span>{label}</span>}
+    </button>
+  );
+  const addProjectButton = addButton('project', t('project.add'), () => {
+    setAddingProject(true);
+    if (projectsReady && !catalogLoading && !projectError) setProjectRetry(value => value + 1);
+  });
+  const addSessionButton = addButton('session', t('drawer.bind'), onBind);
   const menuProjectIndex = menuProject ? orderedProjects.indexOf(menuProject) : -1;
   return (
     <>
@@ -1312,8 +1324,8 @@ export default function Drawer({
         </div>
         <div ref={drawerScrollRef} className="drawer-scroll">
         <div ref={drawerScrollContentRef} className="drawer-scroll-content" {...navigation.controls}>
-          {empty && <div className="drawer-empty">{t('drawer.empty')}</div>}
-          {hasProjects && <GroupHeading label={t('project.root.projects')} count={orderedProjects.length}
+          {empty && !desktopNavigation && <div className="drawer-empty">{t('drawer.empty')}</div>}
+          {(desktopNavigation || hasProjects) && <GroupHeading add={desktopNavigation && addProjectButton} label={t('project.root.projects')} count={orderedProjects.length}
             expanded={projectsExpanded} onToggle={() => setProjectsExpanded(value => !value)} />}
           {boundProjectIds.length > 0 && <>
               {projectsExpanded && !projectsReady && !projectError && <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
@@ -1371,7 +1383,7 @@ export default function Drawer({
                 })}
               </div>}
           </>}
-          {hasSessions && <GroupHeading label={t('drawer.standaloneSessions')} count={visibleBound.length}
+          {(desktopNavigation || hasSessions) && <GroupHeading add={desktopNavigation && addSessionButton} label={t('drawer.standaloneSessions')} count={visibleBound.length}
             expanded={sessionsExpanded} onToggle={() => setSessionsExpanded(value => !value)} />}
           {sessionsExpanded && !sessionsReady && !topologyError && bound.length > 0 && (
             <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
@@ -1565,15 +1577,10 @@ export default function Drawer({
         </div>
         </div>
         </div>
-        <div className="drawer-footer drawer-bind-footer">
-          <button type="button" className="drawer-bind drawer-add-project" onClick={() => {
-            setAddingProject(true);
-            if (projectsReady && !catalogLoading && !projectError) setProjectRetry(value => value + 1);
-          }}><PlusIcon /><span>{t('project.add')}</span></button>
-          <button type="button" className="drawer-bind drawer-add-session" onClick={onBind}>
-            <PlusIcon /><span>{t('drawer.bind')}</span>
-          </button>
-        </div>
+        {!desktopNavigation && <div className="drawer-footer drawer-bind-footer">
+          {addProjectButton}
+          {addSessionButton}
+        </div>}
       </div>
       {agentTarget && agentProject && <ProjectAgentSheet key={`${agentProject.id}:${agentTarget.role?.id ?? 'new'}`} project={agentProject} role={agentTarget.role}
         onClose={() => setAgentTarget(null)} onSaved={role => {

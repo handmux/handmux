@@ -11,6 +11,12 @@
   cursor: pointer; touch-action: manipulation;
 }
 #session-drawer .drawer-section-heading svg { width: 12px; height: 12px; }
+#session-drawer .drawer-section-heading button:disabled svg { visibility: hidden; }
+#session-drawer[data-navigation="desktop"] .drawer-section-heading .drawer-group-add {
+  flex: none; width: 44px; justify-content: center; padding: 0; margin-right: 2px; border-radius: 7px;
+}
+#session-drawer .drawer-group-add svg { width: 16px; height: 16px; }
+#session-drawer .drawer-group-add:hover { background: #ffffff14; }
 #session-drawer .drawer-section-count { font-variant-numeric: tabular-nums; font-size: 12px; }
 #session-drawer .session-sections { padding-block: 0 4px; }
 #session-drawer[data-navigation="desktop"] .session-section-header { padding-inline: 12px 2px; }
@@ -54,7 +60,11 @@
   #session-drawer[data-navigation="desktop"] .drawer-section-heading button {
     padding-inline: var(--nav-padding); min-height: var(--nav-height); gap: var(--nav-gap);
   }
-  #session-drawer[data-navigation="desktop"] .drawer-section-heading button:hover { color: white; }
+  #session-drawer[data-navigation="desktop"] .drawer-section-heading button:enabled:hover { color: white; }
+  #session-drawer[data-navigation="desktop"] .drawer-section-heading .drawer-group-add { width: var(--nav-height); }
+  #session-drawer .drawer-section-heading:not(:hover):not(:focus-within) [aria-expanded] + .drawer-group-add {
+    opacity: 0; pointer-events: none;
+  }
   #session-drawer[data-navigation="desktop"] :is(.session-section-header, .session-section-title, .session-section-toggle,
     .session-section-new, .session-section-menu, .session-window-menu, .session-window-row) {
     height: var(--nav-height); min-height: var(--nav-height);
