@@ -1,3 +1,5 @@
+import { useDrawerFocus } from '../interaction/useDrawerFocus.js';
+import type { useInput } from '../app/useInput.js';
 import Drawer from '../components/Drawer.jsx';
 import type { useWorkspaceLayout } from '../layout/useWorkspaceLayout.js';
 import type { useNavigationState } from './useNavigationState.js';
@@ -20,11 +22,12 @@ import type { useAccessState } from '../app/useAccessState.js';
 import type { usePaneRequests } from './usePaneRequests.js';
 
 interface Inputs {
+  input: Pick<ReturnType<typeof useInput>, 'focusTerminal' | 'terminalOverlayOpen'>;
   layout: ReturnType<typeof useWorkspaceLayout>;
   workspace: Pick<ReturnType<typeof useNavigationState>,
     'rootView' | 'current' | 'sessionSelectionRef' | 'drawerCloseTimerRef' | 'perspectiveRef'
   >;
-  surface: Pick<ReturnType<typeof useSurface>, 'displayWorkspace'>;
+  surface: Pick<ReturnType<typeof useSurface>, 'displayWorkspace' | 'projectCarrierWritable'>;
   projects: Pick<ReturnType<typeof useProjectSelection>,
     'savedProject' | 'selectedProjectId' | 'projectTerminal' | 'projectAgent'
   >;
@@ -56,12 +59,16 @@ interface Inputs {
   >;
 }
 
-export function WorkspaceDrawer({ layout, workspace, surface, projects, marks, boundSessions, settings, projectNavigation,
+export function WorkspaceDrawer({ input, layout, workspace, surface, projects, marks, boundSessions, settings, projectNavigation,
   projectEntry, projectActions, bindings, sessionSelection, takeover, windowCommands,
   terminalManagement, inbox, discoveryState, access, paneRequests }: Inputs) {
   const { drawerVisible, openDrawer, setOpen: setDrawerOpen } = layout;
   const { rootView, current, sessionSelectionRef, drawerCloseTimerRef, perspectiveRef } = workspace;
   const { displayWorkspace } = surface;
+  const focusAfterSelection = useDrawerFocus({
+    desktop: layout.device === 'desktop', drawerOpen: layout.open, blocked: input.terminalOverlayOpen,
+    paneId: displayWorkspace?.paneId, writable: surface.projectCarrierWritable, focusTerminal: input.focusTerminal,
+  });
   const { savedProject, selectedProjectId, projectTerminal, projectAgent } = projects;
   const { navigationPanes, windowAgents } = marks;
   const { bound, drawerRevealRevision, drawerBoundRevealRevision, drawerWindowOrderVersion } = boundSessions;
@@ -107,12 +114,12 @@ export function WorkspaceDrawer({ layout, workspace, surface, projects, marks, b
         revealRevision={drawerRevealRevision}
         boundRevealRevision={drawerBoundRevealRevision}
         onSelectProject={project=>{enterProjectPage(project);setDrawerOpen(false);}}
-        onSelectProjectAgent={(project,role)=>{void enterProjectAgent(project,role,{requireBound:true});}}
+        onSelectProjectAgent={(project,role)=>{void focusAfterSelection(enterProjectAgent(project,role,{requireBound:true}));}}
         onAddProjectItem={projectActions.openProjectAddMenu}
         onCreateProjectAgent={openNewProjectAgent}
         onCreateProjectTerminal={openNewProjectTerminal}
         onAdoptProjectItem={openProjectAdoption}
-        onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}
+        onSelectProjectTerminal={(project,snapshot)=>{void focusAfterSelection(enterProjectTerminal(project,snapshot,{requireBound:true}));}}
         onManageProjectTerminal={openProjectTerminalMenu}
         onUnbindProject={unbindProject}
         onProjectAgentSaved={recordProjectRole}
@@ -125,7 +132,7 @@ export function WorkspaceDrawer({ layout, workspace, surface, projects, marks, b
             drawerCloseTimerRef.current=null;
             if(epoch===sessionSelectionRef.current && perspectiveRef.current==='session')setDrawerOpen(false);
           }, 140);
-          return selected;
+          return focusAfterSelection(selected);
         }}
         onUnbind={unbindSession}
         onBind={() => setBindOpen(true)}

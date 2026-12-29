@@ -56,6 +56,8 @@ async function check(engine, files, device = 'desktop') {
       if(origin!=='https://fixture.test') return route.abort();
       if(path==='/')return route.fulfill({contentType:'text/html',body:
         '<meta name="theme-color" content="#1a1b1e"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>'});
+      if(path==='/api/panes' && new URL(request.url()).searchParams.get('window')==='@2')
+        return route.fulfill({json:[{...panes[1],id:'%3',left:0,active:true}]});
       if(path==='/api/windows/transfer'){
         transfers.push(request.postDataJSON());
         transferred=true;
@@ -336,6 +338,20 @@ async function check(engine, files, device = 'desktop') {
 
     // Move the selected split as a unit and verify that cancelling is side-effect free.
     const row=page.locator('.session-window-row[data-window-id="@1"]');
+    // A drawer press clears local selection before the navigation click.
+    // Reselecting the same row must restore only the remembered pane.
+    const selectRow = () => row.locator('.session-window-label').click();
+    await b.locator('.terminal.desktop-input').click();
+    await selectRow();
+    await b.locator('.xterm-helper-textarea:focus').waitFor({state:'attached'});
+    assert.equal(await b.locator('.pane-draft:visible').count(),0);
+    await a.locator('.cc-text').click();
+    await selectRow();
+    await a.locator('.cc-text:focus').waitFor();
+    await page.keyboard.press('z');
+    assert.equal(await a.locator('.cc-text').inputValue(),'private-conversationz',
+      await page.evaluate(()=>document.activeElement.outerHTML.slice(0,200)));
+    await page.keyboard.press('Backspace');
     const dest=page.locator('section[data-session-name="destination"]');
     await dest.locator('.session-section-header').hover();
     await dest.locator('.session-section-menu').click();
@@ -475,6 +491,14 @@ async function check(engine, files, device = 'desktop') {
       if(line.borderRightWidth!=='1px'||parseFloat(line.height)!==18||right>=innerWidth-120)
         throw Error('Titlebar divider or Chrome control inset missing');
     });
+    assert.deepEqual(errors,[]);
+    // Switch from the conversation to a single terminal and back to a mixed window.
+    await a.locator('.cc-text').click();
+    await dest.locator('.session-window-row[data-window-id="@2"] .session-window-label').click();
+    await page.locator('.app > .terminal-page .xterm-helper-textarea:focus').waitFor({state:'attached'});
+    await selectRow();
+    await a.locator('.cc-text:focus').waitFor();
+    assert.equal(await a.locator('.cc-text').inputValue(),'private-conversation');
     assert.deepEqual(errors,[]);
     console.log(engine.name(),{dualOutputMs:dual,mixedOutputMs:mixed,keyRequestMs:latencies,opens});
   } catch (error) {

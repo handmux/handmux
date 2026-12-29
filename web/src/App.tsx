@@ -212,7 +212,7 @@ function AppContent() {
       <SettingsLayers {...{ settings, authentication, access, account, workspaceRecoveryDialog, preferences,
         conversationAccess, input, handles, pushInbox, viewport }} />
       <NotificationPage {...{ pushInbox }} />
-      <WorkspaceDrawer {...{ layout, workspace, surface, projects, marks, boundSessions, settings, projectNavigation,
+      <WorkspaceDrawer {...{ input, layout, workspace, surface, projects, marks, boundSessions, settings, projectNavigation,
         projectEntry, projectActions, bindings, sessionSelection, takeover, windowCommands,
         terminalManagement, inbox, discoveryState, access, paneRequests }} />
       <AccountDialogs {...{ access, account, workspaceRecoveryDialog, boundSessions, bindings }} />

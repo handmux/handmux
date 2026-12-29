@@ -194,7 +194,11 @@ export function useConversationLongPressCopy({
   }, [stopAutoScroll]);
 
   const clearNativeSelection = useCallback((): void => {
-    viewRef.current?.ownerDocument.getSelection()?.removeAllRanges();
+    // The document selection also owns WebKit's input caret. A reset in
+    // this transcript must not clear another pane's selection or editor.
+    const view = viewRef.current;
+    const selection = view?.ownerDocument.getSelection();
+    if (selection?.anchorNode && view?.contains(selection.anchorNode)) selection.removeAllRanges();
   }, [viewRef]);
 
   const dismiss = useCallback((): void => {
