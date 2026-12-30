@@ -61,19 +61,31 @@ export function desktopGeometry(panes: readonly HostPane[]): { cells: Cell[]; di
       if (end - start < 1e-8) continue;
       const base = {axis,position,start,end};
       if (!tiled) {
-        // For a nested group on the left/top, resizing a shorter leaf moves
-        // its inner split. Use the first leaf spanning the full group only
-        // when its neighbours cover this edge and none crosses its far side.
+        const units = axis === 'width' ? cols : rows;
+        // For a nested group on the left/top, try the widest adjacent leaf.
+        // Trace crossed edges backwards to check it spans the whole group.
         if (a[span] < b[span] - 1e-8) {
           const leading = neighbours.filter(cell => Math.abs(cell[startKey] + cell[axis] - position) < 1e-8
             && cell[cross] >= b[cross] - 1e-8 && cell[cross] + cell[span] <= b[cross] + b[span] + 1e-8);
           const owner = leading[0];
-          if (owner && Math.abs(leading.reduce((sum, cell) => sum + cell[span], 0) - b[span]) < 1e-8
-            && !cells.some(cell => overlaps(cell,b) && cell[startKey] < owner[startKey] - 1e-8
-              && cell[startKey] + cell[axis] > owner[startKey] + 1e-8)) {
+          if (owner && Math.abs(leading.reduce((sum, cell) => sum + cell[span], 0) - b[span]) < 1e-8) {
             if (a !== owner) continue;
             base.start = b[cross];
             base.end = b[cross] + b[span];
+            let near = a[startKey];
+            for (let i = neighbours.length - 1; i >= 0; i--) {
+              const cell = neighbours[i]!;
+              if (cell[startKey] < near - 1e-8 && cell[startKey] + cell[axis] > near + 1e-8 && overlaps(cell,b)) {
+                near = cell[startKey];
+              }
+            }
+            if (near < a[startKey] - 1e-8) {
+              // All leading leaves resize inner splits. Only the last pane
+              // can move its preceding edge with tmux resize-pane.
+              if (b[startKey] + b[axis] < 1 - 1e-8) continue;
+              dividers.push({...base,center:(near + 1) / 2,pane:b.pane.id,size:b.pane[axis]!,units:-units,locked:false});
+              continue;
+            }
           }
         }
         // A shorter neighbour can be just one leaf of a nested split. Extend
@@ -86,7 +98,7 @@ export function desktopGeometry(panes: readonly HostPane[]): { cells: Cell[]; di
           far = Math.max(far, cell[startKey] + cell[axis]);
         }
         const center = (a[startKey] + far) / 2;
-        dividers.push({...base,center,pane:a.pane.id,size:a.pane[axis]!,units:axis === 'width' ? cols : rows,locked:false});
+        dividers.push({...base,center,pane:a.pane.id,size:a.pane[axis]!,units,locked:false});
         continue;
       }
       // Rex reports terminal dimensions separately from fractional layout. The

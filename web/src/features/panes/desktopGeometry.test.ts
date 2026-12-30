@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { desktopGeometry, resizeIntent } from './desktopGeometry.js';
 
+function staggeredLeadingGroup(axis: 'width' | 'height', extra?: 'before' | 'after') {
+  const offset = extra === 'before' ? 41 : 0;
+  const panes = [
+    { id: '%1', left: offset + 41, top: 0, width: 60, height: 41 },
+    { id: '%2', left: offset + 15, top: 0, width: 25, height: 20 },
+    { id: '%3', left: offset, top: 0, width: 14, height: 20 },
+    { id: '%4', left: offset + 20, top: 21, width: 20, height: 20 },
+    { id: '%5', left: offset, top: 21, width: 19, height: 20 },
+  ];
+  if (extra) panes.push({ id: '%6', left: extra === 'before' ? 0 : 102, top: 0, width: 40, height: 41 });
+  return panes.map(p => axis === 'width' ? p : { id: p.id, left: p.top, top: p.left, width: p.height, height: p.width });
+}
+
 describe('desktop window geometry', () => {
   it('keeps real unequal positions and nested divider spans, converting pixels to columns or rows', () => {
     const panes = [
@@ -60,6 +73,25 @@ describe('desktop window geometry', () => {
     ];
     const outer = desktopGeometry(panes).dividers.filter(d => d.pane === '%1' && d.axis === 'width');
     expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%1', axis: 'width', size: 50 }]);
+  });
+  it.each(['width', 'height'] as const)('resizes staggered tmux splits via the final pane on the %s axis', axis => {
+    const panes = staggeredLeadingGroup(axis);
+    for (const order of [panes, [...panes].reverse()]) {
+      const outer = desktopGeometry(order).dividers.filter(d => d.axis === axis && Math.abs(d.position - 40.5 / 101) < 1e-8);
+      expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%1', axis, size: 50 }]);
+      expect(outer[0]).toMatchObject({ start: 0, end: 1 });
+      expect(resizeIntent(outer[0]!, 35.5 / 101)).toEqual({ pane: '%1', axis, size: 65 });
+      expect(resizeIntent(outer[0]!, 45.5 / 101)).toEqual({ pane: '%1', axis, size: 55 });
+    }
+    const shifted = desktopGeometry(staggeredLeadingGroup(axis, 'before')).dividers;
+    const outer = shifted.filter(d => d.axis === axis && Math.abs(d.position - 81.5 / 142) < 1e-8);
+    expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%1', axis, size: 50 }]);
+  });
+  it.each(['width', 'height'] as const)('omits an unsafe tmux %s handle when reverse resizing would move the next edge', axis => {
+    const splits = desktopGeometry(staggeredLeadingGroup(axis, 'after')).dividers.filter(d => d.axis === axis);
+    expect(splits.some(d => Math.abs(d.position - 40.5 / 142) < 1e-8)).toBe(false);
+    expect(splits.find(d => d.pane === '%1')?.position).toBeCloseTo(101.5 / 142);
+    expect(splits.filter(d => d.pane === '%3' || d.pane === '%5')).toHaveLength(2);
   });
   it('uses normalized Rex geometry and the divider owner, respecting client-owned grid locks', () => {
     const panes = [
