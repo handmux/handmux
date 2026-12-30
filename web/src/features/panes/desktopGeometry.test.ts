@@ -17,6 +17,50 @@ describe('desktop window geometry', () => {
     expect(resizeIntent(horizontal, 0.5)).toEqual({ pane: '%2', axis: 'height', size: 20 });
     expect(resizeIntent(dividers.find(d => d.axis === 'width')!, 0.5)).toEqual({pane:'%1',axis:'width',size:50});
   });
+  it.each(['width', 'height'] as const)('equalizes the whole nested tmux group on the %s axis regardless of pane order', axis => {
+    const panes = [
+      { id: '%1', left: 0, top: 0, width: 60, height: 41 },
+      { id: '%2', left: 61, top: 0, width: 40, height: 20 },
+      { id: '%3', left: 61, top: 21, width: 20, height: 20 },
+      { id: '%4', left: 82, top: 21, width: 19, height: 20 },
+    ].map(p => axis === 'width' ? p : { id: p.id, left: p.top, top: p.left, width: p.height, height: p.width });
+    for (const order of [panes, [...panes].reverse()]) {
+      const outer = desktopGeometry(order).dividers.filter(d => d.pane === '%1' && d.axis === axis);
+      expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%1', axis, size: 50 }]);
+      expect(outer[0]).toMatchObject({ start: 0, end: 1 });
+      expect(resizeIntent(outer[0]!, 70.5 / 101)).toEqual({ pane: '%1', axis, size: 70 });
+      expect(resizeIntent(outer[0]!, 55.5 / 101)).toEqual({ pane: '%1', axis, size: 55 });
+    }
+  });
+  it.each(['width', 'height'] as const)('resizes a nested leading tmux group via the pane spanning its full %s', axis => {
+    const panes = [
+      { id: '%1', left: 41, top: 0, width: 60, height: 41 },
+      { id: '%2', left: 0, top: 0, width: 40, height: 20 },
+      { id: '%3', left: 20, top: 21, width: 20, height: 20 },
+      { id: '%4', left: 0, top: 21, width: 19, height: 20 },
+    ].map(p => axis === 'width' ? p : { id: p.id, left: p.top, top: p.left, width: p.height, height: p.width });
+    for (const order of [panes, [...panes].reverse()]) {
+      const splits = desktopGeometry(order).dividers.filter(d => d.axis === axis);
+      const outer = splits.filter(d => Math.abs(d.position - 40.5 / 101) < 1e-8);
+      expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%2', axis, size: 50 }]);
+      expect(outer[0]).toMatchObject({ start: 0, end: 1 });
+      expect(resizeIntent(outer[0]!, 35.5 / 101)).toEqual({ pane: '%2', axis, size: 35 });
+      expect(resizeIntent(outer[0]!, 45.5 / 101)).toEqual({ pane: '%2', axis, size: 45 });
+      expect(splits.find(d => d.pane === '%4')?.start).toBeCloseTo(20.5 / 41);
+    }
+  });
+  it('stops at the next full tmux boundary when both neighboring rows have staggered splits', () => {
+    const panes = [
+      { id: '%1', left: 0, top: 0, width: 60, height: 41 },
+      { id: '%2', left: 61, top: 0, width: 25, height: 20 },
+      { id: '%3', left: 87, top: 0, width: 14, height: 20 },
+      { id: '%4', left: 61, top: 21, width: 20, height: 20 },
+      { id: '%5', left: 82, top: 21, width: 19, height: 20 },
+      { id: '%6', left: 102, top: 0, width: 40, height: 41 },
+    ];
+    const outer = desktopGeometry(panes).dividers.filter(d => d.pane === '%1' && d.axis === 'width');
+    expect(outer.map(d => resizeIntent(d, d.center))).toEqual([{ pane: '%1', axis: 'width', size: 50 }]);
+  });
   it('uses normalized Rex geometry and the divider owner, respecting client-owned grid locks', () => {
     const panes = [
       { id: 'rex:p:1', width: 90, layout: {x:0,y:0,width:.6,height:1,layer:0}, splitRatios:{width:{ id:'s',beforeRatio:.6,ratio:.6 }} },

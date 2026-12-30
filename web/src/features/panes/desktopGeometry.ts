@@ -50,15 +50,43 @@ export function desktopGeometry(panes: readonly HostPane[]): { cells: Cell[]; di
     const startKey = axis === 'width' ? 'x' : 'y';
     const cross = axis === 'width' ? 'y' : 'x';
     const span = axis === 'width' ? 'height' : 'width';
-    for (const a of cells) for (const b of cells) {
+    // Visit tmux neighbours along each pane edge in order so contiguous
+    // segments can join even when list-panes returns the lower one first.
+    const neighbours = tiled ? cells : [...cells].sort((a,b) => a[startKey] - b[startKey] || a[cross] - b[cross]);
+    const overlaps = (a: Cell, b: Cell) => a[cross] < b[cross] + b[span] - 1e-8 && b[cross] < a[cross] + a[span] - 1e-8;
+    for (const a of cells) for (const b of neighbours) {
       const position = a[startKey] + a[axis];
       if (a === b || a.layer !== b.layer || Math.abs(position - b[startKey]) > 1e-8) continue;
       const start = Math.max(a[cross], b[cross]), end = Math.min(a[cross] + a[span], b[cross] + b[span]);
       if (end - start < 1e-8) continue;
-      const center = (a[startKey] + b[startKey] + b[axis]) / 2;
-      const base = {axis,position,start,end,center};
+      const base = {axis,position,start,end};
       if (!tiled) {
-        dividers.push({...base,pane:a.pane.id,size:a.pane[axis]!,units:axis === 'width' ? cols : rows,locked:false});
+        // For a nested group on the left/top, resizing a shorter leaf moves
+        // its inner split. Use the first leaf spanning the full group only
+        // when its neighbours cover this edge and none crosses its far side.
+        if (a[span] < b[span] - 1e-8) {
+          const leading = neighbours.filter(cell => Math.abs(cell[startKey] + cell[axis] - position) < 1e-8
+            && cell[cross] >= b[cross] - 1e-8 && cell[cross] + cell[span] <= b[cross] + b[span] + 1e-8);
+          const owner = leading[0];
+          if (owner && Math.abs(leading.reduce((sum, cell) => sum + cell[span], 0) - b[span]) < 1e-8
+            && !cells.some(cell => overlaps(cell,b) && cell[startKey] < owner[startKey] - 1e-8
+              && cell[startKey] + cell[axis] > owner[startKey] + 1e-8)) {
+            if (a !== owner) continue;
+            base.start = b[cross];
+            base.end = b[cross] + b[span];
+          }
+        }
+        // A shorter neighbour can be just one leaf of a nested split. Extend
+        // past every edge crossed by another leaf along this pane's span,
+        // stopping at the first boundary that spans the whole group.
+        let far = b[startKey] + b[axis];
+        for (const cell of neighbours) {
+          if (cell[startKey] >= far - 1e-8) break;
+          if (!overlaps(cell,a)) continue;
+          far = Math.max(far, cell[startKey] + cell[axis]);
+        }
+        const center = (a[startKey] + far) / 2;
+        dividers.push({...base,center,pane:a.pane.id,size:a.pane[axis]!,units:axis === 'width' ? cols : rows,locked:false});
         continue;
       }
       // Rex reports terminal dimensions separately from fractional layout. The
