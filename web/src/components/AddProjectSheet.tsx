@@ -3,7 +3,8 @@ import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import DirPicker from './DirPicker.jsx';
 import type { Project } from '../projectTask/contracts.js';
-import { ChevronRightIcon, FolderIcon, PlusIcon, XIcon } from './icons.jsx';
+import BindPicker from './BindPicker.js';
+import { ChevronRightIcon, FolderIcon, XIcon } from './icons.jsx';
 
 export interface ProjectDraft { name: string; rootPath: string; description: string }
 interface Props {
@@ -63,9 +64,8 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
         <span className="settings-title">{t('project.add')}</span>
         <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon /></button>
       </div>
-      {view === 'pick' ? <div className="bind-sheet-body bind-sheet-page bind-sheet-page-picker">
-        <div className="bind-sheet-section">
-          <div className="settings-label">{t('project.bindExisting')}</div>
+      {view === 'pick' ? <BindPicker existingLabel={t('project.bindExisting')} busy={busy} error={error}
+        actions={[{ label: t('project.new'), onClick: () => setView('new') }]}>
           {loading ? <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
             {[0,1,2].map(row => <div key={row} className="bind-session-skeleton-row"><i/><i/><i/></div>)}
           </div> : catalogError ? <div className="workspace-load-error" role="alert"><span>{catalogError}</span><button type="button" onClick={onRetry}>{t('common.retry')}</button></div>
@@ -81,13 +81,7 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
             <FolderIcon />
             <div><strong>{t('project.noAvailable')}</strong><span>{t('project.noAvailableHint')}</span></div>
           </div>}
-        </div>
-        <div className="bind-sheet-section bind-sheet-create-section">
-          <div className="settings-label">{t('bind.newHeading')}</div>
-          <button type="button" disabled={busy} className="bind-session-row bind-session-create" onClick={() => setView('new')}><PlusIcon/><span>{t('project.new')}</span><ChevronRightIcon/></button>
-        </div>
-        {error && <div className="bind-error" role="alert">{error}</div>}
-      </div> : <div className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
+      </BindPicker> : <div className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
         <div className="opt"><label className="settings-label" htmlFor="project-name">{t('project.name')}</label>
           <input id="project-name" className="bind-input" value={name} maxLength={120} disabled={busy}
             onChange={event => { editedName.current = true; setName(event.target.value); setError(''); }} />

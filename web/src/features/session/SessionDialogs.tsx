@@ -16,6 +16,7 @@ import type { useWindowCommands } from './useWindowCommands.js';
 import type { useTakeover } from './useTakeover.js';
 
 interface Inputs {
+  desktop: boolean;
   settings: Pick<ReturnType<typeof useSettings>, 'bindOpen' | 'serverConfig' | 'setBindOpen'>;
   boundSessions: Pick<ReturnType<typeof useBoundSessions>, 'bound'>;
   bindings: Pick<ReturnType<typeof useBindings>, 'bindSession' | 'bindExistingSession'>;
@@ -29,7 +30,7 @@ interface Inputs {
   takeover: Pick<ReturnType<typeof useTakeover>, 'takeoverTarget' | 'doTakeover' | 'setTakeoverTarget'>;
 }
 
-export function SessionDialogs({ settings, boundSessions, bindings, authentication, viewport, windowDialogs, forms, windowCommands,
+export function SessionDialogs({ desktop, settings, boundSessions, bindings, authentication, viewport, windowDialogs, forms, windowCommands,
   takeover }: Inputs) {
   const { bindOpen, serverConfig, setBindOpen } = settings;
   const { bound } = boundSessions;
@@ -44,6 +45,7 @@ export function SessionDialogs({ settings, boundSessions, bindings, authenticati
   return (<>
       <BindSession
         open={bindOpen}
+        desktop={desktop}
         bound={bound}
         onBound={bindSession}
         onStartupUnconfirmed={() => toast.warning(t('app.sessionStartupUnconfirmed'))}

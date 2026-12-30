@@ -12,7 +12,8 @@ import { historyError } from '../agentHistory.js';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
 import { useBackButton } from '../hooks/useBackButton.js';
-import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
+import BindPicker from './BindPicker.js';
+import { ChevronRightIcon, CommandIcon, XIcon } from './icons.jsx';
 
 interface HostSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
@@ -22,6 +23,7 @@ interface HostSession extends TerminalSessionIdentity {
 
 export interface BindSessionProps {
   open: boolean;
+  desktop?: boolean;
   onClose: () => void;
   // Create flow callback (kept as the original public callback contract).
   onBound: (name: string) => void | Promise<void>;
@@ -58,7 +60,7 @@ export default function BindSession(props: BindSessionProps) {
   return props.open ? <BindForm {...props}/> : null;
 }
 
-function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail, onStartupUnconfirmed }: BindSessionProps) {
+function BindForm({ desktop, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail, onStartupUnconfirmed }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [view, setView] = useState<'pick' | StartupKind>('pick');
@@ -167,7 +169,7 @@ function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = 
   const title = t(view === 'pick' ? 'bind.title' : view === 'agent' ? 'bind.createAgent' : 'bind.createTerminal');
   return (
     <>
-      <AgentHistorySheet className="creation-sheet" title={title} onClose={onClose}>
+      <AgentHistorySheet className={desktop && view === 'pick' ? 'project-management-dialog' : 'creation-sheet'} title={title} onClose={onClose}>
         <div className="settings-head">
           <button
             type="button"
@@ -180,18 +182,11 @@ function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = 
           <button type="button" className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
         {view === 'pick' ? (
-          <div key="picker" className="bind-sheet-body bind-sheet-page bind-sheet-page-picker">
-            <div className="bind-sheet-section bind-sheet-create-section bind-session-kinds">
-              {(['terminal', 'agent'] as const).map(kind => (
-                <button key={kind} type="button" className="bind-session-row bind-session-create" disabled={busy}
-                  onClick={() => { setView(kind); setError(''); }}>
-                  <PlusIcon />
-                  <span>{t(kind === 'agent' ? 'bind.createAgent' : 'bind.createTerminal')}</span>
-                </button>
-              ))}
-            </div>
-            <div className="bind-sheet-section">
-              <div className="settings-label">{t('bind.modeExisting')}</div>
+          <BindPicker existingLabel={t('bind.modeExisting')} busy={busy} error={error} quickActions={!desktop}
+            actions={(['terminal', 'agent'] as const).map(kind => ({
+              label: t(kind === 'agent' ? 'bind.createAgent' : 'bind.createTerminal'),
+              onClick: () => { setView(kind); setError(''); },
+            }))}>
               {sessionsLoading ? (
                 <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
                   {[0, 1, 2].map((row) => <div className="bind-session-skeleton-row" key={row}><i /><i /><i /></div>)}
@@ -222,9 +217,7 @@ function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = 
                   </div>
                 </div>
               )}
-            </div>
-            {error && <div className="bind-error" role="alert">{error}</div>}
-          </div>
+          </BindPicker>
         ) : (
           <div key="new" className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
               {(canCreateRex || backend === 'rex') && <div className="opt">

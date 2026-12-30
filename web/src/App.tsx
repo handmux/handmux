@@ -216,7 +216,7 @@ function AppContent() {
         projectEntry, projectActions, bindings, sessionSelection, takeover, windowCommands,
         terminalManagement, inbox, discoveryState, access, paneRequests }} />
       <AccountDialogs {...{ access, account, workspaceRecoveryDialog, boundSessions, bindings }} />
-      <SessionDialogs {...{ settings, boundSessions, bindings, authentication, viewport, windowDialogs, forms, windowCommands,
+      <SessionDialogs desktop={device === 'desktop'} {...{ settings, boundSessions, bindings, authentication, viewport, windowDialogs, forms, windowCommands,
         takeover }} />
       <WorkspaceSheets {...{ projectActions, viewport, windowDialogs, terminalManagement, workspace, management,
         toolsHost, surface, projects }} />

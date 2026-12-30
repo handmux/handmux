@@ -1239,6 +1239,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .project-agent-candidate-location { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-agent-candidate-pane { flex: none; }
 .bind-session-create { border-radius: 11px; background: rgba(120,118,128,.1); }
+.bind-sheet-create-section:not(.bind-session-kinds) .bind-session-create + .bind-session-create { margin-top: 8px; }
 .bind-session-create > svg:first-child { color: var(--green); }
 .bind-session-empty { min-height: 76px; margin: 0; padding: 13px 12px; display: flex; align-items: center; gap: 11px; border-radius: 11px; background: rgba(120,118,128,.1); color: rgba(235,235,245,.5); }
 .bind-session-empty > svg { flex: none; width: 21px; height: 21px; color: rgba(235,235,245,.46); }

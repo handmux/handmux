@@ -616,6 +616,30 @@ describe('App Project root navigation', () => {
     await flush();
   });
 
+  it.each(['desktop', 'mobile', 'tablet'])('places session creation actions in drawer navigation order on %s', async mode => {
+    localStorage.setItem('tw_keyboard_mode', mode);
+    api.getSessions.mockResolvedValue([{ id: '$17', name: 'demo' }]);
+    await renderApp();
+    fireEvent.click(requiredElement(document, '.hamburger'));
+    await flush();
+    fireEvent.click(requiredElement(document, '.drawer-add-session'));
+    await flush();
+    const dialog = screen.getByRole('dialog', { name: '添加终端会话' });
+    const picker = requiredElement(dialog, '.bind-sheet-page-picker');
+    const rows = within(picker).getAllByRole('button');
+    const desktop = mode === 'desktop';
+    expect(rows.map(row => row.textContent)).toEqual(desktop
+      ? ['demo', '新建终端', '新建 Agent']
+      : ['新建终端', '新建 Agent', 'demo']);
+    expect(Array.from(picker.querySelectorAll('.settings-label'), label => label.textContent))
+      .toEqual(desktop ? ['已有终端', '新建'] : ['已有终端']);
+    const actions = picker.querySelectorAll('.bind-sheet-create-section .bind-session-create');
+    expect(actions).toHaveLength(2);
+    for (const action of actions) {
+      expect(action.querySelectorAll('svg')).toHaveLength(desktop ? 2 : 1);
+    }
+  });
+
   it.each(['auto', 'desktop', 'mobile', 'tablet'])('chooses native selection by pointer in %s mode', async mode => {
     localStorage.setItem('tw_keyboard_mode', mode);
     const view = await renderApp();
