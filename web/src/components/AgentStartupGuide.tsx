@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { BotIcon } from './icons.jsx';
 
 interface GuideAction {
+  ref?: Ref<HTMLButtonElement>;
   label: string;
   onClick: () => void;
   disabled?: boolean;
@@ -29,9 +30,9 @@ export default function AgentStartupGuide({
       <h2>{title}</h2>
       <p>{hint}</p>
       {details}
-      {primaryAction && <button type="button" className="codex-managed-guide-primary"
+      {primaryAction && <button ref={primaryAction.ref} type="button" className="codex-managed-guide-primary"
         disabled={primaryAction.disabled} onClick={primaryAction.onClick}>{primaryAction.label}</button>}
-      {secondaryAction && <button type="button" className="codex-managed-guide-secondary"
+      {secondaryAction && <button ref={secondaryAction.ref} type="button" className="codex-managed-guide-secondary"
         disabled={secondaryAction.disabled} onClick={secondaryAction.onClick}>{secondaryAction.label}</button>}
       {!primaryAction && !secondaryAction && <div className="codex-managed-guide-space" aria-hidden="true" />}
       {children}

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
+import type { RefObject } from 'react';
+import { wrapModalTab } from '../hooks/useModalFocusTrap.js';
 import { getLangCode, t } from '../i18n';
+import { DesktopOverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
 import { isWorkspaceRestoreTargetName, recoveryReasonKey, restoredSessionId } from '../workspaceRecovery.js';
 import type { RestoreSelection, WorkspaceCheckpoint, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 
@@ -71,7 +73,7 @@ export default function WorkspaceRestoreDialog({
   }, [plan]);
   useEffect(() => { if (!open && !plan) setBind(true); }, [open, plan]);
   const historyRef = useRef<HTMLDetailsElement>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const desktop = useDesktopOverlay();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const busy = operation?.status === 'pending' || operation?.status === 'running';
@@ -134,31 +136,12 @@ export default function WorkspaceRestoreDialog({
       ...(confirmOnly.length ? { confirmOnly } : {}),
     });
   };
-  const trapFocus = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== 'Tab') return;
-    const focusable = [...(dialogRef.current?.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), summary, [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    ) || [])].filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialogRef.current?.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (!first || !last) return;
-    if (event.shiftKey && (document.activeElement === first || !dialogRef.current?.contains(document.activeElement))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current?.contains(document.activeElement))) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
-  return (
-    <div ref={dialogRef} className="file-sheet open workspace-restore-dialog" role="dialog" aria-modal="true"
-      aria-labelledby="workspace-restore-title" tabIndex={-1} onKeyDown={trapFocus}>
+  return <DesktopOverlayPortal>
+    {desktop && <div className="management-page-backdrop" aria-hidden="true" onClick={onClose} />}
+    <div className="file-sheet open workspace-restore-dialog" role="dialog" aria-modal="true"
+      aria-labelledby="workspace-restore-title" tabIndex={-1} onKeyDown={event => {
+        if (event.key === 'Tab') wrapModalTab(event.currentTarget, event, { navigateWithin: desktop });
+      }}>
       <div className="settings-head">
         <span id="workspace-restore-title" className="settings-title">{t('workspace.title')}</span>
         <button ref={closeRef} type="button" className="settings-close workspace-restore-close" onClick={onClose}
@@ -338,5 +321,5 @@ export default function WorkspaceRestoreDialog({
         )}
       </div>}
     </div>
-  );
+  </DesktopOverlayPortal>;
 }

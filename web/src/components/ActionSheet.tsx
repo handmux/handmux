@@ -29,6 +29,7 @@ export interface ActionSheetProps {
   children?: ReactNode;
   className?: string;
   management?: boolean;
+  centered?: boolean;
 }
 
 const isActionRow = (item: ActionSheetItem): item is readonly ActionSheetAction[] => Array.isArray(item);
@@ -48,8 +49,9 @@ export default function ActionSheet({
   children = null,
   className = '',
   management = false,
+  centered = false,
 }: ActionSheetProps) {
-  const panel = useMenuPanel(open, management);
+  const panel = useMenuPanel(open, management || centered);
   const [armed, setArmed] = useState<string | null>(null); // key of the confirm action currently armed
   useEffect(() => { if (!open) setArmed(null); }, [open]);
   if (!open) return null;
@@ -87,8 +89,10 @@ export default function ActionSheet({
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
       <div ref={panel} onKeyDown={event => {
-        if (management && event.key === 'Tab' && document.querySelector('.app[data-device="desktop"]')) {
-          wrapModalTab(event.currentTarget, event);
+        if (event.key === 'Tab' && !event.defaultPrevented
+          && event.currentTarget.contains(event.target as Node) && document.querySelector('.app[data-device="desktop"]')) {
+          event.stopPropagation();
+          wrapModalTab(event.currentTarget, event, { navigateWithin: true });
           return;
         }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;

@@ -6,6 +6,7 @@ import {ChevronDownIcon, ChevronRightIcon, XIcon} from '../components/icons.jsx'
 import Dropdown from '../components/Dropdown.js';
 import UsageActionMenu from '../components/UsageActionMenu.js';
 import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
+import {useDesktopPanelFocus} from '../hooks/usePanelFocus.js';
 import {OverlayPortal} from '../overlays/OverlayHost.js';
 import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectAgent, getProjectTask, updateProjectTask} from './api.js';
 import type {ProjectAgentRole, ProjectTaskAction, ProjectTaskInput, ProjectTaskRecord} from './contracts.js';
@@ -29,6 +30,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const [missingRole,setMissingRole]=useState<string|null>(null);
   const [task,setTask] = useState<ProjectTaskRecord | null>(null);
   const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
+  const panel = useDesktopPanelFocus<HTMLDivElement>(true, mode);
   const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
   const [text,setText] = useState('');
   const [menu,setMenu] = useState<HTMLButtonElement | null>(null);
@@ -205,7 +207,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
 
   return <OverlayPortal>
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
-    <div className="settings-card bind-session-sheet project-basic-task-sheet project-management-dialog" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
+    <div {...panel} className="settings-card bind-session-sheet project-basic-task-sheet project-management-dialog" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div className={`settings-head project-basic-task-head${mode === 'detail' ? ' is-detail' : ''}`}>
         {mode !== 'detail' && (taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>

@@ -42,8 +42,8 @@ afterEach(async () => {
   await waitFor(() => expect(history.state).toEqual(initialHistoryState));
 });
 
-const render = ({ catalogDescriptors = [], catalogLoaded = false, keyboardInset = 0, ...props } = {}) => act(async () => root.render(
-  <OverlayProvider host={container} keyboardInset={keyboardInset}>
+const render = ({ catalogDescriptors = [], catalogLoaded = false, keyboardInset = 0, device = 'mobile', ...props } = {}) => act(async () => root.render(
+  <OverlayProvider host={container} keyboardInset={keyboardInset} device={device}>
     <AgentCatalogProvider descriptors={catalogDescriptors} loaded={catalogLoaded}>
       <UsagePage open onClose={() => {}} onAuthFail={() => {}} {...props} />
     </AgentCatalogProvider>
@@ -52,6 +52,14 @@ const render = ({ catalogDescriptors = [], catalogLoaded = false, keyboardInset 
 const settle = async () => { await act(async () => {}); await act(async () => {}); };
 
 describe('UsagePage', () => {
+  it('keeps focus on the desktop usage panel until it closes', async () => {
+    getAgentUsage.mockResolvedValue({agents:[]});
+    await render({device:'desktop'});
+    const card = container.querySelector('.usage-card');
+    expect(document.activeElement).toBe(card.querySelector('.settings-close'));
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', shiftKey:true, bubbles:true, cancelable:true}));
+    expect(card.contains(document.activeElement)).toBe(true);
+  });
   it('uses the shared vector menu icon instead of raw ellipsis glyphs', () => {
     const source = fs.readFileSync('src/components/UsagePage.tsx', 'utf8');
     expect(source).toContain('<MoreHorizontalIcon />');

@@ -27,12 +27,16 @@
   --ct-accent: var(--dialog-action);
 }
 
-.app .settings-page { background: var(--ct-bg); color: var(--dialog-text); }
-.app .settings-page-head { background: var(--ct-bar); border-color: var(--ct-line); }
-.app .settings-page :is(.settings-page-list, .settings-detail-card) { background: var(--ct-overlay); }
+:is(.app, .overlay-layer) .settings-page { background: var(--ct-bg); color: var(--dialog-text); }
+:is(.app, .overlay-layer) .settings-page-head { background: var(--ct-bar); border-color: var(--ct-line); }
+:is(.app, .overlay-layer) .settings-page :is(.settings-page-list, .settings-detail-card) { background: var(--ct-overlay); }
+.overlay-layer .changelog-page .rel { border-color: var(--ct-line); }
+.overlay-layer .changelog-page .rel-ver { color: var(--dialog-action); }
+.overlay-layer .changelog-page .rel-day { color: var(--dialog-secondary); }
+.overlay-layer .changelog-page .rel-items li { color: var(--dialog-text); }
 .app .settings-page :is(.settings-page-row, .settings-index :where(button)) { color: var(--dialog-text); }
 .app .settings-page .settings-page-row + .settings-page-row::before { background: var(--ct-line); }
-.app .settings-page :is(.settings-page-group > :where(h2), .settings-page-back, .settings-page-row-value,
+:is(.app, .overlay-layer) .settings-page :is(.settings-page-group > :where(h2), .settings-page-back, .settings-page-row-value,
   .settings-page-chevron, .settings-page-footer, .settings-detail-note) { color: var(--dialog-secondary); }
 .app .settings-page :is(.settings-choice-row[aria-pressed=true], .settings-page-text-action,
   .settings-page-row-value-warn) { color: var(--dialog-action); }

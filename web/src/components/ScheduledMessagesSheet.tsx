@@ -568,7 +568,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   };
   const pickerValid = !!picker && (picker.kind === 'cutoff' ? !!picker.local && picker.local >= cutoffMin && picker.local <= cutoffMax : editor?.frequency === 'hourly' ? true : /^\d{2}:\d{2}$/.test(picker.time) && (editor?.frequency !== 'once' || /^\d{4}-\d{2}-\d{2}$/.test(picker.date)));
   const pickerTitle = t(picker?.kind === 'cutoff' ? 'scheduled.cutoff' : editor?.frequency === 'hourly' ? 'scheduled.minute' : 'scheduled.sendTime');
-  const renderPicker = () => picker && <StandardToolLayer className="scheduled-overlay-layer scheduled-picker-layer"><ActionSheet open title={pickerTitle}
+  const renderPicker = () => picker && <StandardToolLayer className="scheduled-overlay-layer scheduled-picker-layer"><ActionSheet open centered title={pickerTitle}
     {...(snapshot ? { subtitle: `${t('scheduled.serverTime')}: ${scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}` } : {})}
     onClose={closePicker} actions={[{ key: 'confirm', label: t('scheduled.confirm'), disabled: !pickerValid, onClick: confirmPicker }]}>
     <div className="scheduled-confirmed-picker">

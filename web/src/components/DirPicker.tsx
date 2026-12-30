@@ -4,6 +4,7 @@ import FileBrowser from './FileBrowser.jsx';
 import { fetchPaneCwd } from '../api.js';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 
 export interface DirPickerProps {
   open: boolean;
@@ -42,6 +43,7 @@ export default function DirPicker({
   closeIcon = '✕',
 }: DirPickerProps) {
   const defaultPath = projectRoot ?? seedCwd;
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open);
   const [path, setPath] = useState<string | null>();
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {
@@ -80,7 +82,7 @@ export default function DirPicker({
   return (
     <>
       <div className="settings-backdrop dirpick-backdrop" onClick={busy ? undefined : onClose} />
-      <div className={`settings-card dirpick-card${className ? ` ${className}` : ''}`}
+      <div {...panel} className={`settings-card dirpick-card${className ? ` ${className}` : ''}`}
         role="dialog" aria-label={t('dirpicker.title')} aria-modal="true" aria-busy={busy || undefined}>
         <div className="settings-head">
           <span className="settings-title">{t('dirpicker.title')}</span>

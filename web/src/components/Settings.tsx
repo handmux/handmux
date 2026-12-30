@@ -842,7 +842,8 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
       onKeyDown={event => {
         if (device !== 'desktop' || event.key !== 'Tab' || event.defaultPrevented
           || !event.currentTarget.contains(event.target as Node)) return;
-        wrapModalTab(event.currentTarget.querySelector<HTMLElement>('[role="alertdialog"]') ?? event.currentTarget, event);
+        const panel = (event.target as Element).closest<HTMLElement>('[aria-modal="true"]');
+        wrapModalTab(panel ?? event.currentTarget, event, { navigateWithin: true });
       }} {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
       <SettingsHeader root={page === 'root'} close={device === 'desktop' ? onClose : undefined} title={page === 'root' ? t('settings.title') : t(DETAIL_TITLE[page])}
         onBack={page === 'root' ? onClose : page === 'deviceHistory' ? () => setPage('devices') : backToRoot} />

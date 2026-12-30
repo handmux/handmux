@@ -159,6 +159,7 @@ export default function BrowserSheet({ browser, staticPreview, desktop = false, 
   const settledPreviewBindings = useRef(new Map<string, string>());
   const previewNavigations = useRef(new Map<string, number>());
   const [historyModeOpen, setHistoryModeOpen] = useState<string | null>(null);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
   const [clearConfirmation, setClearConfirmation] = useState<ClearConfirmation | null>(null);
   const toast = useToast();
   const [profileFailure, setProfileFailure] = useState<ProfileAction | null>(null);
@@ -256,8 +257,14 @@ export default function BrowserSheet({ browser, staticPreview, desktop = false, 
     setOptionsOpen(false);
     setModeOpen(false);
     setTimeOpen(false);
-    if (!homeActive) setHistoryModeOpen(null);
+    if (!open || !homeActive) setHistoryModeOpen(null);
   }, [activeId, homeActive, open, staticActive?.name]);
+
+  useLayoutEffect(() => {
+    if (open && historyModeOpen && (desktop || docked)) {
+      historyMenuRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [desktop, docked, open, historyModeOpen]);
 
   useLayoutEffect(() => {
     if (!modeOpen) return;
@@ -1151,7 +1158,7 @@ export default function BrowserSheet({ browser, staticPreview, desktop = false, 
                       aria-expanded={historyModeOpen === key}
                       onClick={() => setHistoryModeOpen((value) => value === key ? null : key)}>…</button>
                     {historyModeOpen === key && (
-                      <div className="browser-history-mode-menu" role="dialog"
+                      <div ref={historyMenuRef} className="browser-history-mode-menu" role="dialog"
                         aria-label={t(staticEntry ? 'browser.historyActions' : 'browser.openMode')}>
                         {!staticEntry && (
                           <>

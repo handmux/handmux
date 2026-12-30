@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react';
 import { isImeKey } from '../keyboardEvent.js';
 import { t } from '../i18n';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 
 const NAME_RE = /^[A-Za-z0-9-]{1,16}$/; // mirrors the server; rename requires a non-blank valid name
 
@@ -29,6 +30,7 @@ export default function RenameModal({
   open, title, currentName = '', currentDescription, nameLabel = t('rename.new_name'), footer, onClose, onSubmit, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false, className = '', closeIcon = '✕',
 }: RenameModalProps) {
   const id=useId();
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open);
   const [name, setName] = useState(currentName);
   const [description, setDescription] = useState(currentDescription??'');
   const [error, setError] = useState('');
@@ -63,6 +65,7 @@ export default function RenameModal({
     <>
       <div className={`settings-backdrop${descriptionMode ? ' bind-session-backdrop' : ''}`} onClick={close} />
       <div
+        {...panel}
         className={`settings-card${descriptionMode ? ' bind-session-sheet' : ' form-dialog'}${className ? ` ${className}` : ''}`}
         role="dialog" aria-label={title} aria-modal="true"
       >

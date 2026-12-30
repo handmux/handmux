@@ -1,9 +1,10 @@
 import { DeleteConfirmation } from './DeleteConfirmation.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
-import { ChevronDownIcon } from './icons.jsx';
+import { ChevronDownIcon, XIcon } from './icons.jsx';
 import { sanitizeNotificationUrl } from '../urlPolicy.js';
-import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { OverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import type { PushDelivery, PushInboxItem } from '../push.js';
 
 // Relative time, compact (jsdom-safe, no Intl.RelativeTimeFormat): "刚刚" / "5分钟前" / a date.
@@ -55,14 +56,14 @@ function deliveryLabel(delivery: PushDelivery | null | undefined, withReason = f
   return '';
 }
 
-// Full-screen manual-push inbox. Uses the app's shared full-screen sheet shell (.file-sheet slide-up +
-// portal-on-<body> + .file-tabs header), exactly like GitPanel/FileManager/PreviewSheet — NOT a bespoke
-// overlay. List and detail are ONE sheet: opening a message swaps the header (‹ back + title) and body
+// List and detail share a dialog: opening a message swaps the header (‹ back + title) and body
 // (matches App's single back-guard: detail→list→close). App owns state/read/delete; this is presentational.
 // Classes stay push-inbox-* (not inbox-*) — .inbox-* belongs to the unrelated pane-status Inbox.
 export default function InboxPage({ open, detailId, items, readIds = [], onOpenDetail, onCloseDetail, onClose,
   onDelete, deletingId = null, error = '', onRetry, onMarkAllRead, unreadCount = 0 }: InboxPageProps) {
   const [deleting, setDeleting] = useState<string | null>(null);
+  const desktop = useDesktopOverlay();
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open, detailId ?? '');
   const detailOwner = useRef({open, detailId});
   if (detailOwner.current.open !== open || detailOwner.current.detailId !== detailId) detailOwner.current = {open,detailId};
   const owner = detailOwner.current;
@@ -80,12 +81,13 @@ export default function InboxPage({ open, detailId, items, readIds = [], onOpenD
 
   return (
     <OverlayPortal>
+      {desktop && open && <div className="management-page-backdrop" aria-hidden="true" onClick={onClose} />}
       {candidate && <DeleteConfirmation kind="notification" subject={candidate.title || candidate.body}
         onClose={() => setDeleting(null)} onConfirm={async () => {
           if (await onDelete(candidate.id) && detailOwner.current === owner && candidate.id === detailId) onCloseDetail();
         }} />}
-      <div className={`file-sheet push-inbox-sheet ${open ? 'open' : ''}`} aria-hidden={!open}
-      role="dialog" aria-label={t('pushInbox.title')}>
+      <div {...panel} className={`file-sheet push-inbox-sheet ${open ? 'open' : ''}`} aria-hidden={!open}
+        role="dialog" aria-modal="true" aria-label={t('pushInbox.title')}>
       <div className="file-tabs push-inbox-head">
         {inDetail ? (
           <div className="push-inbox-drill-head">
@@ -103,7 +105,9 @@ export default function InboxPage({ open, detailId, items, readIds = [], onOpenD
         {!inDetail && hasUnread && (
           <button className="push-inbox-markall" onClick={onMarkAllRead}>{t('pushInbox.markAllRead')}</button>
         )}
-        <button className="file-min" aria-label={t('common.close')} title={t('common.close')} onClick={onClose}><ChevronDownIcon /></button>
+        <button className="file-min" aria-label={t('common.close')} title={t('common.close')} onClick={onClose}>
+          {desktop ? <XIcon /> : <ChevronDownIcon />}
+        </button>
       </div>
 
       <div className="push-inbox-body">

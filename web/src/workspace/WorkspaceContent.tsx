@@ -145,7 +145,8 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
           {tiled ? <DesktopGrid key={JSON.stringify([displayWorkspace.session.id,displayWorkspace.window.id])}
             ctx={desktopContext} current={displayWorkspace}/> : <>
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
-          <div ref={solo} onContextMenu={standalone ? paneTools.onContextMenu : undefined} className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
+          <div ref={solo} onMouseDown={standalone ? paneTools.onMouseDown : undefined}
+            onContextMenu={standalone ? paneTools.onContextMenu : undefined} className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
             <PaneToolHosts.Provider value={paneTools.hosts}>
             <PaneSurfaceHost
               ownerKey={paneSurfaceOwnerKey}

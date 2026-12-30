@@ -6923,14 +6923,14 @@ describe('project ordinary terminal composition',()=>{
   expect(readModel).toHaveBeenCalledTimes(reads);
   expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
   expect(screen.getByRole('button', {name:'对话状态，上下文占用 25%'})).toBe(context);
-  fireEvent.click(requiredElement(f.view.container,'.agent-model-backdrop'));
+  fireEvent.click(requiredElement(document,'.conversation-popover-layer .agent-model-backdrop'));
   fireEvent.click(permission);
   const permissionMenu = within(screen.getByRole('dialog', {name:'权限模式'}));
   const auto = permissionMenu.getByRole<HTMLButtonElement>('radio', {name:/^自动/});
   expect(auto.disabled).toBe(false);
   await act(async () => { fireEvent.click(auto); });
   expect(permissionMenu.getByRole('status').textContent).toContain('设置没有更新成功');
-  fireEvent.click(requiredElement(f.view.container,'.cc-context-backdrop'));
+  fireEvent.click(requiredElement(document,'.conversation-popover-layer .cc-context-backdrop'));
   fireEvent.click(context);
   expect(screen.getByRole('dialog', {name:'对话状态'})).toBeTruthy();
   expect(screen.getByRole('button', {name:'压缩上下文'})).toBeTruthy();

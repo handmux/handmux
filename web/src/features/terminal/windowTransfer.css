@@ -4,7 +4,8 @@
 .window-transfer-confirm .settings-confirm-actions button:last-child { color: #70b5ff; font-weight: 600; }
 .window-transfer-layer { position: fixed; inset: 0; z-index: var(--z-overlay-dialog); }
 .window-transfer-submenu {
-  position: absolute; width: min(252px, calc(100vw - 16px)); max-height: calc(100dvh - 16px);
+  position: absolute; width: min(252px, calc(100vw - 16px));
+  max-height: calc(100dvh - var(--system-height, 0px) - 16px);
   padding: 5px; overflow-y: auto; overscroll-behavior: contain; background: #232427;
   border: 1px solid #ffffff1f; border-radius: 12px; box-shadow: 0 12px 38px #0006;
 }

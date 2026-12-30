@@ -1,6 +1,7 @@
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { XIcon } from './icons.jsx';
 
 export interface CompactionDetailValue {
@@ -26,10 +27,11 @@ export default function CompactionDetail({
   onClose: () => void;
 }) {
   useBackButton(true, onClose);
+  const panel = useDesktopPanelFocus();
   return (
     <OverlayPortal className="compaction-detail-layer">
       <div className="compaction-detail-backdrop" onClick={onClose} />
-      <section className="compaction-detail-sheet" role="dialog" aria-modal="true"
+      <section {...panel} className="compaction-detail-sheet" role="dialog" aria-modal="true"
         aria-label={t('chat.compaction.title')}>
         <div className="tool-sheet-grip" />
         <header className="compaction-detail-head">

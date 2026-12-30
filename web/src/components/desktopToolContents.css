@@ -11,6 +11,9 @@
 .desktop-tool-sheet .home-recent { min-width: 0; }
 .desktop-tool-sheet .home-path { max-width: 100%; }
 
+/* These actions can open above a tool dialog or a fullscreen viewer. */
+.file-copy-overlay, .image-actions-overlay { position: fixed; inset: 0; z-index: var(--z-overlay-confirm); }
+
 @container desktop-tool (max-width: 450px) {
   .desktop-tool-sheet .doc-toolbar:has(.doc-player) { padding-inline: 8px; gap: 3px; }
   .desktop-tool-sheet .doc-toolbar:has(.doc-player) :is(.doc-player, .doc-fonts) { gap: 3px; }

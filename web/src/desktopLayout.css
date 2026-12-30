@@ -12,6 +12,10 @@
 .app[data-split][data-device="tablet"] .topbar-icon { min-width: var(--toolbar-target); min-height: min(var(--toolbar-target), var(--caption-row, var(--toolbar-target))); }
 .app[data-device="tablet"]:not([data-tool-expanded]) .desktop-tool-divider [role=separator] { inset-inline: -10px; }
 .desktop-layout[data-sidebar="pinned"] { padding-left: var(--sidebar-width); }
+/* On desktop the drawer and its handles are part of the workspace. */
+body:has(.app[data-device=desktop]) .server-reload-dialog-backdrop {
+  z-index: calc(var(--z-overlay-drawer) + 2);
+}
 .desktop-layout > .topbar {
   flex: none;
   height: var(--caption-height);
@@ -116,6 +120,16 @@
   }
 }
 
+.conversation-popover-layer > :is(.cc-context-popover, .agent-model-menu) {
+  position: fixed; right: auto; bottom: auto;
+  max-height: min(420px, calc(var(--form-height, 100dvh) - var(--system-height, 0px) - 16px));
+  overscroll-behavior: contain; animation: none;
+}
+.conversation-popover-layer > .agent-model-menu {
+  overflow-y: auto;
+  max-height: min(50dvh, 420px, calc(var(--form-height, 100dvh) - var(--system-height, 0px) - 16px));
+}
+
 .desktop-layout .topbar .inbox-btn { margin-right: 10px; }
 .desktop-layout .topbar .inbox-btn::after {
   content: ""; position: absolute; right: -6px; height: 18px; border-right: 1px solid #ffffff26;
@@ -150,6 +164,13 @@ body:has(.desktop-layout) :is(.inbox-panel, .settings-card.usage-card) {
 .file-sheet.desktop-tool-sheet.open:not(.browser-consent) { padding-top: 0; }
 .file-sheet.desktop-tool-sheet:not(.open),
 .file-sheet.desktop-tool-sheet:not(.open) .browser-pane.active { visibility: hidden; pointer-events: none; }
+/* The fixed dock owns a stacking context. Only its viewport dialogs need to
+   rise above navigation and both dividers, still below app-level dialogs. */
+.file-sheet.desktop-tool-sheet.open:is(.file-manager, .git-sheet):has(.settings-backdrop, .settings-confirm-backdrop, .md-img-viewer) {
+  z-index: calc(var(--z-overlay-base-backdrop) - 1);
+}
+/* The reading outline and its scrim belong to the resizable file panel. */
+.file-sheet.desktop-tool-sheet.file-manager:has(.doc-toc) { contain: paint; }
 .desktop-tool-divider {
   position: fixed;
   inset: var(--tool-top) var(--tool-visible) 0 auto;

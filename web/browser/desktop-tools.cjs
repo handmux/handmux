@@ -153,6 +153,172 @@ async function checkToolPanels(page) {
   }
 }
 
+// A fixed child of the low-z dock can look centered but lose clicks to a pinned
+// drawer or either resize handle. Check hit targets, not just bounding boxes.
+async function checkDockedOverlays(page) {
+  await page.setViewportSize({width:1060,height:700});
+  await page.evaluate(() => {
+    document.querySelector('main').className = '';
+    document.body.appendChild(document.createElement('div')).id = 'overlay-root';
+    localStorage.setItem('tw_git_repos',JSON.stringify({test:['/work']}));
+  });
+  const open = (kind,options={}) => page.evaluate(args=>window.showTool(...args),[kind,options]);
+  const click = selector => page.locator(selector).first().click();
+  const escape = async selector => {
+    await page.keyboard.press('Escape');
+    await page.locator(selector).waitFor({state:'hidden'});
+  };
+  const aboveNavigation = async (panel, backdrop) => {
+    await page.locator(panel).waitFor();
+    const misses = await page.locator(panel).evaluate((el,backdrop) => {
+      const box = el.getBoundingClientRect();
+      return [[box.left+16,box.top+box.height/2],[40,240],[410,240],[740,360]].filter(([x,y])=>{
+        const hit=document.elementFromPoint(x,y);
+        return !el.contains(hit) && !hit?.matches(backdrop);
+      });
+    },backdrop);
+    assert.deepEqual(misses,[],panel+' or its backdrop must own pointer hits');
+  };
+  for (const width of [320,650]) {
+    await open('doc',{width});
+    await click('.doc-toolbar [aria-label=目录]');
+    const outline = page.locator('.doc-toc');
+    await outline.waitFor();
+    assert.ok(await outline.evaluate(el=>{
+      const tool = el.closest('.file-manager').getBoundingClientRect();
+      const mask = document.querySelector('.doc-toc-backdrop').getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return mask.left>=tool.left && mask.right===tool.right && box.top===tool.top &&
+        box.left>=tool.left && box.right<=tool.right && el.contains(document.elementFromPoint(box.left+20,box.top+30));
+    }), 'the outline and its scrim stay inside the document panel');
+    await escape('.doc-toc');
+  }
+  await open('git');
+  await click('.git-tab-add');
+  await aboveNavigation('.dirpick-card','.dirpick-backdrop');
+  assert.ok(await page.evaluate(()=>{
+    const mask = document.createElement('div');
+    mask.className = 'settings-backdrop';
+    document.getElementById('overlay-root').appendChild(mask);
+    const hit = document.elementFromPoint(innerWidth/2,innerHeight/2);
+    mask.remove();
+    return hit === mask;
+  }), 'an app dialog must still cover the dock dialog');
+  await page.mouse.click(40,240);
+  await page.locator('.dirpick-card').waitFor({state:'hidden'});
+  await click('.git-branch-trigger');
+  await aboveNavigation('.action-sheet','.bind-session-backdrop');
+  await click('.git-fetch');
+  await aboveNavigation('.git-fetch-dialog','.settings-confirm-backdrop');
+  await page.locator('.git-fetch-dialog .settings-confirm-actions button:focus').waitFor();
+  await page.keyboard.press('Tab');
+  assert.ok(await page.locator('.git-fetch-dialog').evaluate(el=>el.contains(document.activeElement)),
+    'Tab should not leave a Git confirmation');
+  await escape('.git-fetch-dialog');
+  assert.ok(await page.locator('.git-fetch').evaluate(el=>el===document.activeElement),
+    'Escape should return focus to the fetch button');
+  await escape('.action-sheet');
+  assert.ok(await page.evaluate(()=>document.elementFromPoint(40,240).matches('.drawer')));
+
+  for (const [kind,trigger] of [['files','.browse-more'],['image','.doc-image-more']]) {
+    await open(kind);
+    await click(trigger);
+    await aboveNavigation('.action-sheet','.bind-session-backdrop');
+    await open(kind,{open:false});
+    await page.locator('.action-sheet').waitFor({state:'hidden'});
+    await open(kind);
+    await page.locator(trigger).waitFor();
+    assert.equal(await page.locator('.action-sheet').count(),0,kind+' should not restore a stale menu');
+  }
+
+  // Tool details are transformed and centered. The image menu uses viewport
+  // coordinates, even inside the detail dialog or a fullscreen file viewer.
+  await page.evaluate(()=>Object.defineProperty(navigator,'canShare',{value:()=>false,configurable:true}));
+  for (const kind of ['view_image','functions.view_image','image','diagram']) {
+    const full = kind==='image';
+    await page.setViewportSize({width:full ? 460 : 1580,height:900});
+    await open(kind,{docked:!full});
+    if (kind==='diagram') await click('.chat-mermaid-preview');
+    await click('.doc-image-more');
+    const sheet = page.locator('.action-sheet');
+    await sheet.waitFor();
+    assert.ok(await sheet.evaluate(el=>{
+      const mask = document.querySelector('.bind-session-backdrop').getBoundingClientRect();
+      return mask.left===0 && mask.top===0 && mask.width===innerWidth && mask.height===innerHeight &&
+        [...el.querySelectorAll('button')].every(button=>{
+          const {left,top,width,height}=button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(left+width/2,top+height/2));
+        });
+    }),kind+' image actions and backdrop must be reachable across the viewport');
+    await page.keyboard.press('Tab');
+    assert.ok(await sheet.evaluate(el=>el.contains(document.activeElement)),kind+' Tab remains in the child dialog');
+    await sheet.locator('.sheet-action').nth(1).click();
+    await sheet.locator('.settings-subtitle').waitFor();
+    await sheet.locator('.sheet-cancel').click();
+    await sheet.waitFor({state:'detached'});
+    await click('.doc-image-more');
+    await escape('.action-sheet');
+    assert.ok(await page.locator(full?'.file-manager':kind==='diagram'?'.md-img-viewer':'.tool-sheet').isVisible());
+    if (kind==='diagram') await escape('.md-img-viewer');
+  }
+
+  await page.setViewportSize({width:1060,height:700});
+  await open('browser');
+  await click('.browser-options-trigger');
+  await click('.browser-options-danger');
+  await aboveNavigation('.browser-profile-confirm','.browser-profile-confirm-backdrop');
+  await click('.browser-profile-confirm button');
+  await page.locator('.browser-options-backdrop').click({position:{x:20,y:20}});
+  for (const height of [700,300]) {
+    await page.setViewportSize({width:1060,height});
+    await page.locator('.browser-history-more').last().click();
+    const menu = page.locator('.browser-history-mode-menu');
+    assert.ok(await menu.evaluate(el=>{
+      const box = el.getBoundingClientRect();
+      const clip = el.closest('.browser-history').getBoundingClientRect();
+      return box.top>=clip.top-1 && box.bottom<=clip.bottom+1 &&
+        el.contains(document.elementFromPoint(box.left+32,box.bottom-22));
+    }), 'the bottom history entry must reveal its menu');
+    await open('browser',{open:false});
+    await menu.waitFor({state:'hidden'});
+    await open('browser');
+    await page.locator('.browser-history-more').last().waitFor();
+    assert.equal(await menu.count(),0);
+  }
+  await click('.browser-options-trigger');
+  await page.locator('.browser-options-action').last().click();
+  assert.ok(await page.locator('.browser-profile-confirm').evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    return box.top>=0 && box.bottom<=innerHeight && el.scrollHeight>el.clientHeight;
+  }), 'browser help must scroll within a short window');
+  await click('.browser-profile-confirm button');
+
+  // Denied Clipboard API and unavailable execCommand trigger the real fallback.
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});
+    document.execCommand = () => false;
+  });
+  await page.setViewportSize({width:460,height:700});
+  for (const device of ['desktop','mobile']) {
+    await open('doc',{device,docked:false});
+    await click('.doc-info > button');
+    await click('.doc-info-copy');
+    const field = page.locator('.file-copy-text');
+    await field.waitFor();
+    assert.ok(await field.evaluate(el=>{
+      const box = el.getBoundingClientRect();
+      return el === document.elementFromPoint(box.left+30,box.top+26) &&
+        el === document.activeElement && el.selectionStart===0 && el.selectionEnd===el.value.length;
+    }), device+' manual copy must stay selectable above fullscreen files');
+    if (device==='desktop') {
+      await page.keyboard.press('Tab');
+      assert.ok(await page.locator('.action-sheet').evaluate(el=>el.contains(document.activeElement)));
+    }
+    await click('.action-sheet .sheet-cancel');
+    await field.waitFor({state:'detached'});
+  }
+}
+
 async function check(engine, files) {
   const browser = await engine.launch();
   try {
@@ -170,6 +336,16 @@ async function check(engine, files) {
       if (path === '/api/git/diff') return route.fulfill({json:{
         diff:'diff --git a/example b/example\n@@ -1,3 +1,2 @@\n-'+'long '.repeat(35)+'\n-deleted\n+added\n tail\n',truncated:false,
       }});
+      if (path === '/api/download') return route.fulfill({
+        contentType:'image/png',body:require('node:fs').readFileSync('public/icons/icon-192.png'),
+      });
+      const data = {
+        '/api/dir':{path:'/work',home:'/work',parent:null,entries:[{name:'a.md',type:'doc'}]},
+        '/api/git/worktree':{worktree:{path:'/work'}},'/api/git/worktrees':{worktrees:[]},
+        '/api/git/status':{changes:[]},'/api/git/bases':{refs:[],preferred:null},'/api/git/log':{commits:[]},
+        '/api/git/branches':{branches:[{name:'main',current:true}],remotes:['origin']},
+      };
+      if (data[path]) return route.fulfill({json:data[path]});
       const file = files.find(f => f.path.endsWith(path));
       return file ? route.fulfill({contentType:path.endsWith('.css') ? 'text/css' : 'text/javascript', body:Buffer.from(file.contents)}) : route.abort();
     });
@@ -275,6 +451,16 @@ async function check(engine, files) {
       assert.deepEqual(await plus.boundingBox(),before,'focusing More keeps zoom controls in place');
       await page.keyboard.press('Enter');
       await page.locator('.sheet-cancel').click();
+      await page.locator('.action-sheet').waitFor({state:'detached'});
+      if (mode==='mobile') {
+        await picture.locator('img').hover();
+        await page.mouse.down();
+        await page.locator('.action-sheet').waitFor();
+        await page.mouse.up();
+        assert.ok(await page.locator('.action-sheet').evaluate(el=>!!el.closest('.file-sheet')));
+        await page.locator('.sheet-cancel').click();
+        await page.locator('.action-sheet').waitFor({state:'detached'});
+      }
       await plus.focus();
       assert.ok(await more.evaluate(el=>el.offsetWidth <= 1));
     }
@@ -353,6 +539,7 @@ async function check(engine, files) {
       assert.equal(await page.evaluate(()=>window.responses),1);
     }
     await checkToolPanels(page);
+    await checkDockedOverlays(page);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),'passed');
   } finally { await browser.close(); }
@@ -370,9 +557,48 @@ async function main() {
       import AgentInteractionLayer from './src/components/AgentInteractionLayer.tsx';
       import './src/overlays/desktopPanels.css';
       import BrowserSheet from './src/components/BrowserSheet.tsx';
+      import GitPanel from './src/components/GitPanel.tsx';
+      import FileManager from './src/components/FileManager.tsx';
+      import {ToolSheet} from './src/components/ConversationTool.tsx';
+      import {AssistantMarkdown} from './src/components/ConversationEntry.tsx';
+      import {OverlayPortal,OverlayProvider} from './src/overlays/OverlayHost.tsx';
+      import {useDesktopMenuAnchor} from './src/overlays/desktopMenu.ts';
       import DocView from './src/components/DocView.tsx';
       import {GitReader} from './src/components/GitReader.tsx';
       const root = createRoot(document.querySelector('main'));
+      const history = Array.from({length:12},(_,i)=>({title:'Page '+i,url:'https://example.test/'+i,visitedAt:i}));
+      const directory = {owner:'demo',path:'/work'};
+      function Tool({kind,open=true,device='desktop',docked=true}) {
+        const desktop = device==='desktop';
+        useDesktopMenuAnchor(desktop);
+        const props = {desktop,docked,open,windowId:'test'};
+        const tab = kind==='image' ? {key:'image',type:'image',name:'a.svg',path:'/work/a.svg',
+          content:'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="120" height="170"/%3E'} :
+          kind==='doc' ? {key:'doc',type:'markdown',name:'a.md',path:'/work/a.md',content:'# Heading\\n## Subheading'} :
+          {key:'home',type:'home',name:'Home'};
+        return <OverlayProvider device={device} chatTone="light">
+          <div className={docked?'app desktop-layout':'app'} data-device={device} data-sidebar={docked?'pinned':undefined}
+            style={{'--sidebar-width':'410px'}}>
+            {docked && <>
+              <div className="drawer open" id="session-drawer" data-desktop-mode="pinned"/>
+              <div className="desktop-sidebar-divider"><div role="separator"/></div>
+              <div className="desktop-tool-divider"><div role="separator"/></div>
+            </>}
+            {kind==='diagram' ? <AssistantMarkdown copyId="diagram" text={'~~~mermaid\\nflowchart LR\\nA --> B\\n~~~'}/> :
+            kind.endsWith('view_image') ? <OverlayPortal>
+              <ToolSheet tool={{name:kind,imagePath:'/local.png',input:{path:'/local.png'},isError:false}}
+                copyId="preview" running={false} onClose={()=>root.render(null)}/>
+            </OverlayPortal> : kind==='git' ? <GitPanel {...props}/> : kind==='browser' ?
+              <BrowserSheet desktop={desktop} docked={docked} browser={{open,accessEnabled:true,tabs:[],historyActive:true,history,closeAfter:15,proxyAvailable:true}}
+                staticPreview={{tabs:[]}}/> : <FileManager {...props} focusModal={!docked} projectDirectory={directory} tabs={[tab]} active={tab.key}/>}
+          </div>
+        </OverlayProvider>;
+      }
+      window.showTool = (kind,{width=320,...options}) => {
+        document.documentElement.style.setProperty('--tool-visible',width+'px');
+        document.documentElement.style.setProperty('--tool-top','46px');
+        root.render(<Tool key={kind+options.device} kind={kind} {...options}/>);
+      };
       import ProjectPage from './src/projectTask/ProjectPage.tsx';
       import IdeaPanel from './src/components/IdeaPanel.tsx';
       import ScheduledMessagesSheet from './src/components/ScheduledMessagesSheet.tsx';
@@ -417,6 +643,7 @@ async function main() {
     `}, external:['/icons/*.svg','/fonts/*'],loader:{'.svg':'text','.woff':'dataurl','.woff2':'dataurl','.ttf':'dataurl'},
     // The fixture never records audio. Supply the URL normally emitted by Vite.
     plugins:[{name:'worker-url',setup(build) {
+      build.onLoad({filter:/docInlineInput[.]ts$/},args=>args.suffix ? {loader:'text',contents:require('node:fs').readFileSync(args.path)} : undefined);
       build.onLoad({filter:/pcm-worklet[.]ts$/},()=>({contents:"export default '/unused-worker.js'"}));
     }}],
     bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},

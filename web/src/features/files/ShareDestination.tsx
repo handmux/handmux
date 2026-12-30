@@ -6,7 +6,7 @@ import { useUpload } from '../../hooks/useUpload.js';
 import { wrapModalTab } from '../../hooks/useModalFocusTrap.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
 import { useToast } from '../../overlays/Toast.js';
-import { OverlayPortal } from '../../overlays/OverlayHost.js';
+import { OverlayPortal, useDesktopOverlay } from '../../overlays/OverlayHost.js';
 import { t } from '../../i18n';
 import type { useWindowIdeas } from '../ideas/useWindowIdeas.js';
 import type { useWorkspaceRefs } from '../../app/useWorkspaceRefs.js';
@@ -64,6 +64,7 @@ function ShareChoice({item,count,next,ideas,current,handles,openDrawer,directory
   item: SharedItem; count: number; next(): void;
 }) {
   const [choosing, setChoosing] = useState(false);
+  const desktop = useDesktopOverlay();
   const [busy, setBusy] = useState(false);
   const [uploaded, setUploaded] = useState<{item: SharedItem; path: string} | null>(null);
   const toast = useToast();
@@ -120,7 +121,7 @@ function ShareChoice({item,count,next,ideas,current,handles,openDrawer,directory
     {choosing ? <button type="button" className="share-resume" onClick={() => setChoosing(false)}>{title}</button>
       : <div className="settings-confirm-backdrop share-destination">
         <div className="settings-confirm" onKeyDown={event => {
-          if (event.key === 'Tab') wrapModalTab(event.currentTarget,event);
+          if (event.key === 'Tab') wrapModalTab(event.currentTarget,event,{navigateWithin:desktop});
         }} role="dialog"  aria-modal="true" aria-label={title}>
           <h2>{title}</h2>
           <p>{'file' in item ? item.name : item.text}</p>

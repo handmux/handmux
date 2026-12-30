@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { XIcon } from './icons.jsx';
 import { t } from '../i18n';
 import { isConversationDeliveryUnknown } from '../hooks/useAgentConversation.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
+import { DesktopOverlayPortal } from '../overlays/OverlayHost.js';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
 import type { QuestionReview } from '../conversationPresentation.js';
 import type { AgentInteractionOption, AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
@@ -147,6 +149,9 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
   const dialogTitleId = useId();
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const reviewing = 'review' in props;
+  // Timeline questions open on demand. Live requests stay inline in their desktop pane.
+  const historyQuestion = reviewing || !!props.conversationQuestion;
+  const panel = useDesktopPanelFocus<HTMLDivElement>(historyQuestion);
   const desktop = !reviewing && !!props.desktop;
   const [collapsed, setCollapsed] = useState(false);
   const request = !reviewing && props.request;
@@ -161,9 +166,9 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
   const title = reviewing ? t('agentConversation.reviewTitle') : close ? t('agentConversation.answerTitle')
     : approval
       ? t('agentConversation.approvalTitle') : t('agentConversation.confirmationTitle');
-  return <>
+  const content = <>
     {!desktop && <div className="settings-backdrop bind-session-backdrop chat-gate-backdrop" onClick={close} />}
-    <div className={desktop ? "chat-gate agent-interaction-layer inline-request" : "settings-card bind-session-sheet chat-gate agent-interaction-layer"}
+    <div {...panel} className={desktop ? "chat-gate agent-interaction-layer inline-request" : "settings-card bind-session-sheet chat-gate agent-interaction-layer"}
       data-approval={approval || undefined} role={desktop ? "region" : "dialog"} aria-modal={desktop ? undefined : true} aria-label={title}>
       <div className="chat-gate-header"
         onTouchStart={(event) => {
@@ -211,6 +216,9 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
       </div>
     </div>
   </>;
+  return historyQuestion
+    ? <DesktopOverlayPortal className="conversation-question-dialog">{content}</DesktopOverlayPortal>
+    : content;
 }
 
 function EditableInteraction({

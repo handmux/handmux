@@ -13,17 +13,68 @@
   .settings-index button:focus-visible {background:#ffffff14}
   .settings-page-group {scroll-margin-top:14px}
 }
-@media (min-width: 820px) and (min-height: 560px) {
-  .settings-page[data-device=desktop] {
-    inset:0;margin:auto;width:min(940px,94vw);height:min(800px,90dvh);border:1px solid #ffffff24;
-    border-radius:18px;overflow:hidden;box-shadow:0 22px 80px #0008;
+/* Full-page mobile tools become management dialogs on a desktop. Their own
+   backdrop must cover Settings whether opened from Settings or directly. */
+body:has(.app[data-device=desktop]) :is(.management-page-backdrop,.changelog-page,.workspace-restore-dialog,.push-inbox-sheet) {
+  z-index:var(--z-overlay-workspace); transition:none;
+}
+body:has(.app[data-device=desktop]) .management-page-backdrop { position:fixed; inset:0; background:#0007; }
+body:has(.app[data-device=desktop]) .push-inbox-sheet:not(.open) { visibility:hidden; }
+@media (min-width:820px) and (min-height:560px) {
+  body:has(.app[data-device=desktop]) :is(.settings-page,.workspace-restore-dialog,.push-inbox-sheet.open) {
+    inset:var(--system-height,0px) 0 var(--overlay-keyboard-inset,0px); margin:auto;
+    width:min(940px,94vw); height:min(800px,90dvh,calc(var(--form-height,100dvh) - var(--system-height,0px) - 24px));
+    padding-top:0; border:1px solid #ffffff24; border-radius:18px; box-shadow:0 22px 80px #0008;
+  }
+  body:has(.app[data-device=desktop]) :is(.settings-page,.push-inbox-sheet.open) { overflow:hidden; }
+  body:has(.app[data-device=desktop]) .workspace-restore-dialog.file-sheet {
+    padding:16px max(16px,(min(940px,94vw) - 680px) / 2) 12px;
   }
 }
+/* Keep the close button below native PWA controls even in a short window. */
+body:has(.app[data-device=desktop]) :is(
+  .settings-card:not(.usage-card), .cmd-panel, .cmd-addcard, .tool-sheet,
+  .conversation-plan-sheet, .conversation-goal-menu, .compaction-detail-sheet
+) {
+  top:calc(50% + var(--system-height,0px) / 2 - var(--overlay-keyboard-center-shift,0px));
+  max-height:calc(var(--form-height,100dvh) - var(--system-height,0px) - 24px);
+}
+body:has(.app[data-device=desktop]) :is(.settings-confirm-backdrop,.auth-logout-backdrop) {
+  padding-block:calc(12px + var(--system-height,0px)) 12px;
+}
+body:has(.app[data-device=desktop]) :is(.settings-confirm-backdrop,.auth-logout-backdrop) > :is(.settings-confirm,.auth-logout-dialog) {
+  max-height:calc(var(--form-height,100dvh) - var(--system-height,0px) - 24px);
+  overflow-y:auto; overscroll-behavior:contain;
+}
 body:has(.app[data-device=desktop]) .settings-card.bind-session-sheet {
-  top:50%;bottom:auto;left:50%;transform:translate(-50%,-50%);border:1px solid #ffffff1f;
-  animation:none;border-radius:16px;max-height:calc(100dvh - 24px);width:min(540px,calc(100vw - 16px));
+  bottom:auto;left:50%;transform:translate(-50%,-50%);border:1px solid #ffffff1f;
+  animation:none;border-radius:16px;width:min(540px,calc(100vw - 16px));
 }
 body:has(.app[data-device=desktop]) .bind-session-sheet .bind-sheet-grabber {display:none}
+.conversation-question-dialog :is(.chat-gate,.chat-gate-backdrop) { position:fixed; }
+/* Pane and settings details use the available window, even in a narrow desktop layout. */
+body:has(.app[data-device=desktop]) :is(
+  .cmd-panel, .tool-sheet, .conversation-plan-sheet, .conversation-goal-menu,
+  .compaction-detail-sheet, .device-sheet:not(.device-dialog)
+) {
+  left:50%; right:auto; bottom:auto;
+  transform:translate(-50%,-50%); margin:0; animation:none;
+  width:min(var(--desktop-panel-width,600px),calc(100vw - 24px));
+  max-height:min(800px,calc(var(--form-height,100dvh) - var(--system-height,0px) - 24px));
+  border:1px solid var(--ct-line,#ffffff1f); border-radius:16px; box-shadow:0 18px 60px #0006;
+}
+body:has(.app[data-device=desktop]) .tool-sheet { --desktop-panel-width:760px; }
+body:has(.app[data-device=desktop]) .tool-sheet-edit { --desktop-panel-width:900px; }
+body:has(.app[data-device=desktop]) .cmd-addcard { overflow-y:auto; overscroll-behavior:contain; }
+body:has(.app[data-device=desktop]) .cmd-addcard > * { flex-shrink:0; }
+body:has(.app[data-device=desktop]) .cmd-dd-menu { position:fixed; right:auto; overscroll-behavior:contain; }
+body:has(.app[data-device=desktop]) :is(
+  .tool-sheet, .conversation-plan-sheet, .conversation-goal-menu, .compaction-detail-sheet
+) .tool-sheet-grip { display:none; }
+body:has(.app[data-device=desktop]) :is(
+  .tool-sheet-head:not(.standard-tool-head), .conversation-plan-sheet-head,
+  .conversation-goal-head, .compaction-detail-head
+) { min-height:54px; padding-block:12px; }
 body:has(.app[data-device=desktop]) .settings-card.action-sheet {
   width:min(320px,calc(100vw - 16px));padding:6px 10px 10px;border-radius:14px;
   box-shadow:0 12px 38px #0006;

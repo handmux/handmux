@@ -23,7 +23,7 @@ const actions = {
 function Cell({id='A', manage=true, solo=false, ...status}:Partial<TerminalOverlaysProps> & {id?:string;manage?:boolean;solo?:boolean}) {
   const tools = usePaneTools({id,label:id,canChange:true,chat:false,change:vi.fn(),
     actions:manage ? actions : undefined,maximize:solo ? undefined : vi.fn()});
-  return <section onContextMenu={tools.onContextMenu}>
+  return <section onMouseDown={tools.onMouseDown} onContextMenu={tools.onContextMenu}>
     <PaneToolHosts.Provider value={tools.hosts}><TerminalOverlays {...props} {...status}/></PaneToolHosts.Provider>
     {tools.toolbar}
   </section>;
@@ -58,14 +58,23 @@ describe('desktop pane toolbar', () => {
   });
   it('uses the same management dialog on right click and requires confirmation to close', () => {
     const view = render(<Cell/>);
+    const section = view.container.querySelector('section')!;
+    expect(fireEvent.mouseDown(section, {button:2})).toBe(false);
+    expect(fireEvent.mouseDown(section, {button:0})).toBe(true);
+    expect(fireEvent.mouseDown(view.getByRole('button',{name:'管理分屏'}), {button:2})).toBe(true);
     fireEvent.contextMenu(view.container.querySelector('section')!);
     const menu = within(view.getByRole('dialog',{name:'分屏管理，A'}));
     expect(menu.getByRole('button',{name:'最大化窗格'})).toBeTruthy();
     fireEvent.click(menu.getByRole('button',{name:'关闭此分屏'}));
     expect(actions.closeManagedPane).not.toHaveBeenCalled();
     const confirm = within(view.getByRole('alertdialog'));
+    // Right-clicking a portal still bubbles through the pane in the React tree.
+    fireEvent.contextMenu(view.getByRole('alertdialog'));
+    expect(view.queryByRole('dialog', {name:'分屏管理，A'})).toBeNull();
+    expect(view.getByRole('alertdialog')).toBeTruthy();
     fireEvent.click(confirm.getByRole('button',{name:'取消'}));
     expect(view.queryByRole('alertdialog')).toBeNull();
+    expect(view.getByRole('dialog', {name:'分屏管理，A'})).toBeTruthy();
     expect(actions.closeManagedPane).not.toHaveBeenCalled();
   });
   it('splits only the clicked pane without opening the map, and respects permissions', () => {

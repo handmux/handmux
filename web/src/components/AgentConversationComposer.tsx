@@ -1,4 +1,5 @@
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
+import { useBackButton } from '../hooks/useBackButton.js';
 import { IdeaButton } from '../features/ideas/IdeaButton.js';
 import { observeConversationColumn } from './conversationColumn.js';
 import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
@@ -186,6 +187,7 @@ function AgentConversationComposer({
   const [scheduledSeed, setScheduledSeed] = useState<ScheduledMessageInitialDraft | undefined>();
   useEffect(() => { setScheduledOpen(null); setScheduledSeed(undefined); }, [tmuxSession, paneId, agentId, sessionId]);
   const [editOpen, setEditOpen] = useState(false);
+  useBackButton(desktop && editOpen, () => setEditOpen(false));
   const ref = useRef<HTMLTextAreaElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
   // A native picker may return after navigation or a temporary permission revoke/regrant.
@@ -219,6 +221,7 @@ function AgentConversationComposer({
     return softKeyboardUp(baseline.fullHeight);
   };
   const keepComposerFocus = (event: ReactPointerEvent<HTMLElement>): void => {
+    if (desktop && !event.currentTarget.contains(event.target as Node)) return;
     if (event.target instanceof Element
       && event.target.closest('input, textarea, [contenteditable]')) return;
     const keyboardUp = physicalKeyboardUp();

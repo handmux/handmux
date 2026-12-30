@@ -34,23 +34,39 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
   const [statusHost,setStatusHost] = useState<HTMLDivElement | null>(null);
   const [draftHost,setDraftHost] = useState<HTMLDivElement | null>(null);
   const hosts = useMemo(() => ({status:statusHost,draft:draftHost}),[statusHost,draftHost]);
-  const [menu,setMenu] = useState<{confirm?:boolean;id:string;showMax:boolean} | null>(null);
+  const [menu,setMenu] = useState<{confirm?:boolean;id:string;showMax:boolean;opener:Element|null} | null>(null);
   const [expand,restore,warning] = words[getLangCode()];
   const maxLabel = maximized ? restore : expand;
   const dialogRef = useRef<HTMLElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const open = !!menu && menu.id === id;
   const dismiss = () => setMenu(null);
-  useBackButton(open,dismiss);
-  useModalFocusTrap({active:open && !!menu.confirm,dialogRef,initialFocusRef:cancel,returnFocusRef:trigger,onClose:dismiss});
+  const cancelMenu = () => {
+    dismiss();
+    // The context menu may belong to an unselected split. Focusing that
+    // split's toolbar would redirect keyboard input to a different terminal.
+    if (menu?.opener instanceof HTMLElement && menu.opener.isConnected) {
+      menu.opener.focus({preventScroll:true});
+    }
+  };
+  const cancelClose = () => { if (menu) setMenu({...menu,confirm:false}); };
+  useBackButton(open,cancelMenu);
+  useBackButton(open && !!menu.confirm,cancelClose);
+  useModalFocusTrap({active:open && !!menu.confirm,dialogRef,initialFocusRef:cancel});
+  const canManage = (event: MouseEvent<HTMLElement>) => actions && !event.defaultPrevented
+    && event.target instanceof Element && event.currentTarget.contains(event.target)
+    && !event.target.closest('textarea,input,button,a,[contenteditable],.chat-msg,.chat-md,.chat-bubble')
+    // WebKit selects a line break when right-clicking empty terminal padding.
+    && !window.getSelection()?.toString().trim();
+  const onMouseDown = (event: MouseEvent<HTMLElement>) => {
+    // Browsers otherwise blur the original editor before contextmenu fires.
+    if (event.button === 2 && canManage(event)) event.preventDefault();
+  };
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
-    if (!actions || event.defaultPrevented || !(event.target instanceof Element)
-      || event.target.closest('textarea,input,button,a,[contenteditable],.chat-msg,.chat-md,.chat-bubble')
-      || window.getSelection()?.toString()) return;
+    if (!canManage(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    setMenu({id,showMax:true});
+    setMenu({id,showMax:true,opener:document.activeElement});
   };
   const current = t('terminal.transport_detail_current') + ' · ';
   const splitHint = [t('pane.splitH'), t('pane.splitV'), ...(maximize ? [t('pane.close')] : [])].join(' · ');
@@ -73,25 +89,25 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
     </span>}
     {maximize && <PaneToolButton type="button" className="pane-max" aria-label={maxLabel} hint={maxLabel} onClick={maximize}>
       <MaximizeIcon restore={maximized}/></PaneToolButton>}
-    {actions && <PaneToolButton type="button" className="pane-more" ref={trigger} hint={splitHint} aria-label={t('pane.manage')}
+    {actions && <PaneToolButton type="button" className="pane-more" hint={splitHint} aria-label={t('pane.manage')}
       aria-haspopup="dialog" aria-expanded={open} onClick={e => {
         const hidden = (selector:string) => !e.currentTarget.parentElement?.querySelector(selector)?.getClientRects().length;
-        setMenu({id,showMax:hidden('.pane-max')});
+        setMenu({id,showMax:hidden('.pane-max'),opener:e.currentTarget});
       }}><MoreHorizontalIcon/></PaneToolButton>}
     {actions && open && menu && <OverlayPortal>
       {menu.confirm ? <div className="auth-logout-backdrop" role="presentation"
-        onClick={event => { if (event.currentTarget === event.target) dismiss(); }}>
+        onClick={event => { if (event.currentTarget === event.target) cancelClose(); }}>
         <section ref={dialogRef} className="auth-logout-dialog"
           tabIndex={-1} role="alertdialog" aria-modal="true" aria-label={label}>
           <h3>{t('pane.close')} · {label}</h3>
           <p>{warning}</p>
           <div className="auth-logout-actions">
-            <button type="button" ref={cancel} onClick={dismiss}>{t('common.cancel')}</button>
+            <button type="button" ref={cancel} autoFocus onClick={cancelClose}>{t('common.cancel')}</button>
             <button type="button" onClick={() => {dismiss(); void actions.closeManagedPane(id);}}>{t('pane.close')}</button>
           </div>
         </section>
       </div> : <ActionSheet open management className="pane-menu" title={t('pane.manageTitle')}
-        subtitle={label === t('pane.manage') ? '' : label} onClose={dismiss} actions={[
+        subtitle={label === t('pane.manage') ? '' : label} onClose={cancelMenu} actions={[
           [
             {key:'split-h',icon:<SplitHIcon/>,label:t('pane.splitH'),onClick:() => {dismiss();void actions.splitPaneAction(id,'h',false);}},
             {key:'split-v',icon:<SplitVIcon/>,label:t('pane.splitV'),onClick:() => {dismiss();void actions.splitPaneAction(id,'v',false);}},
@@ -103,5 +119,5 @@ export function usePaneTools({id,label,chat,canChange,change,actions,maximized=f
         ]}/>}
     </OverlayPortal>}
   </div>;
-  return {toolbar,onContextMenu,hosts};
+  return {toolbar,onMouseDown,onContextMenu,hosts};
 }

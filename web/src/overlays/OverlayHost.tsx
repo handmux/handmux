@@ -7,10 +7,12 @@ import {
   type ReactNode,
 } from 'react';
 import { useFormFocusVisibility } from '../hooks/useFormFocusVisibility.js';
+import type { DeviceKind } from '../desktopInput.js';
 import { createPortal } from 'react-dom';
 
 interface OverlayEnvironment {
   host: HTMLElement | null;
+  device: DeviceKind;
   keyboardInset: number;
   chatTone: string;
   className: string;
@@ -18,6 +20,7 @@ interface OverlayEnvironment {
 
 interface OverlayProviderProps {
   children: ReactNode;
+  device?: DeviceKind;
   keyboardInset?: number;
   chatTone?: string;
   host?: HTMLElement | null;
@@ -33,6 +36,7 @@ interface OverlayPortalProps {
 
 const defaultEnvironment: OverlayEnvironment = {
   host: null,
+  device: 'mobile',
   keyboardInset: 0,
   chatTone: 'dusk',
   className: '',
@@ -64,6 +68,7 @@ export function workspaceStyle(inset: number, projectHome: boolean): CSSProperti
 
 export function OverlayProvider({
   children,
+  device = 'mobile',
   keyboardInset = 0,
   chatTone = 'dusk',
   className = '',
@@ -75,13 +80,24 @@ export function OverlayProvider({
     : (host ?? null);
   const environment = useMemo<OverlayEnvironment>(() => ({
     host: resolvedHost,
+    device,
     keyboardInset: normalizedInset(keyboardInset),
     chatTone,
     className,
-  }), [resolvedHost, keyboardInset, chatTone, className]);
+  }), [resolvedHost, device, keyboardInset, chatTone, className]);
   return <OverlayContext.Provider value={environment}>
     <ToastBoundary portal={content => <OverlayPortal>{content}</OverlayPortal>}>{children}</ToastBoundary>
   </OverlayContext.Provider>;
+}
+
+export function useDesktopOverlay(): boolean {
+  return useContext(OverlayContext).device === 'desktop';
+}
+
+// Desktop panes isolate their own controls. Keep a dialog and its backdrop
+// outside that stack, without changing the mobile sheet's keyboard geometry.
+export function DesktopOverlayPortal(props: OverlayPortalProps) {
+  return useDesktopOverlay() ? <OverlayPortal {...props} /> : <>{props.children}</>;
 }
 
 export function OverlayPortal({

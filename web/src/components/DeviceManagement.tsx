@@ -5,7 +5,8 @@ import { deviceManagementApi as api, DeviceManagementError, type DeviceApproval,
 import { isDeviceAuth, logoutDevice, authRequest, applyAuthStatus } from '../authSession.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
-import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { OverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { t } from '../i18n';
 
 export const deviceErrorCopy = (error: unknown): string => {
@@ -331,6 +332,9 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
   const [selfCustom, setSelfCustom] = useState(''); const [busy, setBusy] = useState(false);
   const [originBusy, setOriginBusy] = useState(false);
   const [confirmEnable, setConfirmEnable] = useState<'device' | 'origin' | null>(null);
+  const enablePanel = useDesktopPanelFocus<HTMLDivElement>(!!confirmEnable);
+  const desktop = useDesktopOverlay();
+  useBackButton(desktop && !!confirmEnable, () => setConfirmEnable(null), false, () => busy);
   const [originHelp, setOriginHelp] = useState<'public' | 'preview' | null>(null);
   const [originRemoval, setOriginRemoval] = useState<{ origin: string; devices: Array<{ id: string; name: string; browser_summary: string }> } | null>(null);
   const [now, setNow] = useState(Date.now()); const offset = useRef(0); const alive = useRef(true); const requestId = useRef(0);
@@ -475,7 +479,7 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
     {originHelp && <DeviceSheet title={originHelp === 'public' ? t('devices.publicUrlLabel') : t('devices.previewDomainLabel')} onClose={() => setOriginHelp(null)}><p className="device-sheet-note">{t(originHelp === 'public' ? 'devices.publicUrlInfo' : 'devices.previewDomainInfo')}</p></DeviceSheet>}
     {originRemoval && <OriginRemoveConfirm origin={originRemoval.origin} devices={originRemoval.devices} currentDeviceId={data.currentDeviceId} busy={originBusy} error={error} onClose={() => { if (!originBusy) { setOriginRemoval(null); setError(''); } }} onConfirm={() => { void confirmRemoveTrustedOrigin(); }} />}
     {confirmEnable && <div className="settings-confirm-backdrop" onClick={() => { if (!busy) setConfirmEnable(null); }}>
-      <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-labelledby="device-enable-confirm-title" onClick={event => event.stopPropagation()}>
+      <div {...enablePanel} className="settings-confirm" role="alertdialog" aria-modal="true" aria-labelledby="device-enable-confirm-title" onClick={event => event.stopPropagation()}>
         <h2 id="device-enable-confirm-title">{t('devices.enableConfirmTitle')}</h2>
         <p>{t(confirmEnable === 'device' ? 'devices.enableDeviceConfirm' : 'devices.enableOriginConfirm')}</p>
         <div className="settings-confirm-actions">

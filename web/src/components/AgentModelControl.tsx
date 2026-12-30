@@ -5,6 +5,7 @@ import type { AgentSessionControlController } from '../hooks/useAgentSessionCont
 import type { AgentModelControlPatch, AgentModelOption } from '../agentSessionControlApi.js';
 import { BoltIcon, ChevronDownIcon, GaugeIcon, RefreshIcon } from './icons.jsx';
 import DiscreteSlider from './DiscreteSlider.jsx';
+import { ConversationPopover } from './ConversationPopover.js';
 
 export default function AgentModelControl({
   control,
@@ -20,6 +21,7 @@ export default function AgentModelControl({
   onOpenRequestConsumed?: (requestId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [unavailable, setUnavailable] = useState(false);
   useBackButton(open, () => setOpen(false));
   const snapshot = control.modelControl;
@@ -76,7 +78,7 @@ export default function AgentModelControl({
 
   return (
     <>
-      <button type="button" className="cc-ctx cc-config-trigger"
+      <button ref={trigger} type="button" className="cc-ctx cc-config-trigger"
         aria-label={t(fastToggle ? 'chat.config.openFast' : 'chat.config.open')} onClick={() => setOpen(true)}>
         <span className="cc-ctx-model">{selectedModel?.label || t('chat.config.model')}</span>
         <span className="cc-ctx-pct">{snapshot?.selected.effort || t('chat.config.effort')}</span>
@@ -88,11 +90,8 @@ export default function AgentModelControl({
         <ChevronDownIcon />
       </button>
       {open && (
-        <>
-          <div className="agent-model-backdrop" data-conversation-overlay
-            onClick={() => setOpen(false)} />
-          <section className="agent-model-menu" data-conversation-overlay role="dialog" aria-modal="true"
-            aria-label={t('chat.config.title')}>
+        <ConversationPopover anchor={trigger} align="start" className="agent-model-menu"
+          backdrop="agent-model-backdrop" close={() => setOpen(false)} label={t('chat.config.title')}>
             <header className="agent-model-head">
               <strong>{t('chat.config.title')}</strong>
               <button type="button" className={control.status === 'loading' ? 'is-refreshing' : ''}
@@ -194,8 +193,7 @@ export default function AgentModelControl({
               </div>}
               {busy && <div className="agent-model-next-turn">{t('chat.config.nextTurn')}</div>}
             </footer>}
-          </section>
-        </>
+        </ConversationPopover>
       )}
     </>
   );

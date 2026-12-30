@@ -13,7 +13,29 @@
   overscroll-behavior: contain;
 }
 .browser-sheet.desktop-tool-sheet .browser-history-mode-menu { max-width: calc(100% - 16px); }
+:is(.browser-sheet.desktop-tool-sheet, body:has(.app[data-device=desktop]) .browser-sheet) .browser-history {
+  container-type: size;
+}
+:is(.browser-sheet.desktop-tool-sheet, body:has(.app[data-device=desktop]) .browser-sheet) .browser-history-mode-menu {
+  max-height: 100cqh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .browser-sheet.desktop-tool-sheet .browser-error span { min-width: 0; overflow-wrap: anywhere; }
+body:has(.app[data-device=desktop]) .browser-profile-confirm-backdrop {
+  padding-block: calc(12px + var(--system-height, 0px)) 12px;
+  grid-template-rows: minmax(0, 1fr);
+}
+body:has(.app[data-device=desktop]) .browser-profile-confirm {
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+body:has(.app[data-device=desktop]) .browser-profile-confirm > div {
+  position: sticky;
+  bottom: 0;
+  background: var(--tool-panel);
+}
 @container browser-panel (max-width: 430px) {
   .desktop-tool-sheet .browser-nav { gap: 1px; padding-inline: 3px; }
   .desktop-tool-sheet .browser-options-row { gap: 6px; flex-wrap: wrap; }

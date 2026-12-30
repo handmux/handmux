@@ -2,6 +2,7 @@ import { createRequestId } from '../requestId.js';
 import {useEffect, useId, useRef, useState} from 'react';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
+import {useDesktopPanelFocus} from '../hooks/usePanelFocus.js';
 import {useBackButton} from '../hooks/useBackButton.js';
 import {t} from '../i18n';
 import {adoptProjectAgent, listProjectAgentCandidates, adoptProjectTerminal, listProjectTerminalCandidates} from '../projectTask/api.js';
@@ -91,6 +92,7 @@ function MoveConfirmation({candidate, project, onCancel, onConfirm, trigger}: {
 
 export default function AdoptProjectItemSheet(props: Props) {
   const id = useId();
+  const panel = useDesktopPanelFocus<HTMLDivElement>();
   const {project, onClose} = props;
   const kind = props.kind ?? 'agent';
   const scope = JSON.stringify([project.id, kind]);
@@ -162,7 +164,7 @@ export default function AdoptProjectItemSheet(props: Props) {
   const sessions = groupCandidates(rows);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
-    <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-hidden={selection ? true : undefined} aria-label={t(`project.${kind}.adopt`)} aria-modal="true" aria-busy={busy || undefined}>
+    <div {...panel} className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-hidden={selection ? true : undefined} aria-label={t(`project.${kind}.adopt`)} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div className="settings-head">
         <span className="bind-sheet-back is-hidden" aria-hidden="true"/>

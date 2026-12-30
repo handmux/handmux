@@ -55,7 +55,7 @@ async function check(engine, files, device = 'desktop') {
       const {pathname:path,origin}=new URL(request.url());
       if(origin!=='https://fixture.test') return route.abort();
       if(path==='/')return route.fulfill({contentType:'text/html',body:
-        '<meta name="theme-color" content="#1a1b1e"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>'});
+        '<meta name="theme-color" content="#1a1b1e"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><div id="overlay-root"></div><script type="module" src="/stdin.js"></script>'});
       if(path==='/api/panes' && new URL(request.url()).searchParams.get('window')==='@2')
         return route.fulfill({json:[{...panes[1],id:'%3',left:0,active:true}]});
       if(path==='/api/windows/transfer'){
@@ -312,6 +312,25 @@ async function check(engine, files, device = 'desktop') {
       assert.ok(Math.abs(box.y+box.height/2-height/2)<1,JSON.stringify(box));
       assert.ok(await panel.evaluate(node=>node.contains(document.activeElement)));
     };
+    // Right-clicking a different pane must not redirect the next keystroke to it.
+    const activeEditor=a.locator('.cc-text');
+    await activeEditor.focus();
+    await b.click({button:'right',position:{x:30,y:2}});
+    await checkModal();
+    for(const cancel of ['click','escape']) {
+      await page.locator('.pane-menu .sheet-action.danger').click();
+      const dialog=page.locator('.auth-logout-dialog');
+      await dialog.waitFor();
+      if(cancel==='click') await dialog.locator('button').first().click();
+      else await page.keyboard.press('Escape');
+      await dialog.waitFor({state:'hidden'});
+      await checkModal();
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('.pane-menu').waitFor({state:'hidden'});
+    await checkActive(a);
+    assert.ok(await activeEditor.evaluate(el=>el===document.activeElement));
+    assert.equal(await activeEditor.inputValue(),'private-conversation');
     for (const width of [780,1820]) {
       await page.setViewportSize({width,height:740});
       assert.equal(await b.locator('.pane-tools .pane-split').count(),0);
@@ -421,6 +440,94 @@ async function check(engine, files, device = 'desktop') {
     await page.mouse.move(600,350,{steps:5});
     await page.mouse.up();
     await checkSidebar(480);
+    // A visible panel can still be occluded, or let clicks reach a resize handle underneath.
+    await page.setViewportSize({width:1120,height:660});
+    await checkSidebar(480);
+    const assertFront=async (selector,x,y)=>{
+      const hit=await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.outerHTML.slice(0,160),{x,y});
+      assert.ok(await page.evaluate(({selector,x,y})=>!!document.elementFromPoint(x,y)?.closest(selector),
+        {selector,x,y}),selector+' obscured at '+x+','+y+': '+hit);
+    };
+    const checkFocus=async node=>assert.ok(await node.evaluate(el=>el.contains(document.activeElement)),
+      'Unexpected focus: '+await page.evaluate(()=>document.activeElement?.outerHTML.slice(0,140)));
+    const close=async selector=>{
+      await page.keyboard.press('Escape');
+      await page.locator(selector).waitFor({state:'hidden'});
+    };
+    for (const button of [page.locator('.drawer-add-project'),add]) {
+      await button.focus();
+      await button.press('Enter');
+      const panel=page.locator('.bind-session-sheet:has(.bind-sheet-page-picker)');
+      await panel.waitFor();
+      await assertFront('.bind-session-sheet',310,330);
+      await assertFront('.bind-session-backdrop',480,10);
+      await checkFocus(panel);
+      await panel.locator('.bind-session-create').last().focus();
+      await page.keyboard.press('Tab');
+      await checkFocus(panel.locator('.settings-close'));
+      await panel.locator('.bind-session-create').first().click();
+      const form=page.locator('.bind-session-sheet:has(.bind-sheet-form-body)');
+      await form.locator('input.bind-input:focus').first().waitFor();
+      const directory=form.locator('.cwd-field').first();
+      await directory.focus();
+      await directory.press('Enter');
+      const picker=page.locator('.dirpick-card');
+      await picker.waitFor();
+      await assertFront('.dirpick-card',350,330);
+      await assertFront('.dirpick-backdrop',480,10);
+      await checkFocus(picker);
+      await page.keyboard.press('Shift+Tab');
+      await checkFocus(picker);
+      await close('.dirpick-card');
+      await checkFocus(directory);
+      await form.locator('.bind-sheet-back').click();
+      await checkFocus(panel);
+      if (button===add) {
+        await page.evaluate(()=>window.dispatchEvent(new Event('handmux:server-version')));
+        await checkFocus(panel);
+        assert.equal(await page.locator('.server-reload-dialog').count(),0);
+      }
+      await close('.bind-session-sheet');
+    }
+    const notice=page.locator('.server-reload-dialog');
+    await notice.waitFor();
+    await assertFront('.server-reload-dialog',435,330);
+    await assertFront('.server-reload-dialog-backdrop',480,10);
+    await checkFocus(notice);
+    await page.keyboard.press('Shift+Tab');
+    await checkFocus(notice);
+    await notice.locator('button').first().click();
+    for (const [trigger,selector,backdrop] of [
+      ['.inbox-btn','.inbox-panel','.inbox-backdrop'],
+      ['.usage-entry','.usage-card','.usage-backdrop'],
+    ]) {
+      const button=page.locator(trigger);
+      await button.focus();
+      await button.press('Enter');
+      const panel=page.locator(selector);
+      await panel.waitFor();
+      const box=await panel.boundingBox();
+      assert.ok(box.x>480 && box.y>=46 && box.y<80 && box.x+box.width<=1120,JSON.stringify(box));
+      await assertFront(backdrop,480,10);
+      await checkFocus(panel);
+      await page.keyboard.press('Shift+Tab');
+      await checkFocus(panel);
+      await close(selector);
+      await checkFocus(button);
+    }
+    // The menu must cover a temporary drawer, too, without pinning it.
+    const toggle=page.locator('.desktop-sidebar-toggle');
+    await toggle.click();
+    await page.mouse.move(650,120);
+    await toggle.hover();
+    await page.locator('[data-sidebar="peek"]').waitFor();
+    await page.locator('.drawer-add-project').click();
+    await page.locator('.bind-session-sheet').waitFor();
+    await assertFront('.bind-session-sheet',310,330);
+    await assertFront('.bind-session-backdrop',20,330);
+    await close('.bind-session-sheet');
+    await toggle.click();
+    await checkSidebar(480);
     await page.setViewportSize({width:1024,height:740});
     await checkSidebar(384);
     await page.setViewportSize({width:1820,height:740});
@@ -434,7 +541,12 @@ async function check(engine, files, device = 'desktop') {
     assert.equal(await page.evaluate(()=>localStorage.getItem('tw_desktop_sidebar_width')),null);
     // Recolour an already open conversation and terminal without replacing the editor.
     await page.locator('.drawer-settings').click();
+    await page.locator('.settings-dismiss').focus();
+    await page.keyboard.press('Tab');
+    await checkFocus(page.locator('.settings-page'));
     await page.getByRole('button',{name:/外观主题/}).click();
+    await page.keyboard.press('Tab');
+    await checkFocus(page.locator('.settings-page'));
     const themes=page.getByRole('group',{name:'外观主题'});
     const bg=locator=>locator.evaluate(node=>getComputedStyle(node).backgroundColor);
     const canvas=b.locator('.terminal-wrap');
@@ -472,7 +584,7 @@ async function check(engine, files, device = 'desktop') {
     const create=page.locator('.bind-session-create').first();
     assert.equal(await bg(create),'rgb(255, 253, 246)');
     assert.equal(await textColor(create),'rgb(44, 42, 32)');
-    await page.locator('.creation-sheet .settings-close').click();
+    await page.locator('.bind-session-sheet:has(.bind-sheet-page-picker) .settings-close').click();
     await b.locator('.pane-more').click();
     await checkModal();
     assert.equal(await bg(page.locator('.management-sheet')),'rgb(239, 230, 210)');
@@ -492,6 +604,14 @@ async function check(engine, files, device = 'desktop') {
         throw Error('Titlebar divider or Chrome control inset missing');
     });
     assert.deepEqual(errors,[]);
+    await page.setViewportSize({width:1140,height:405});
+    await add.focus();
+    await add.press('Enter');
+    await page.locator('.bind-session-create').first().click();
+    const lowWindow=await page.locator('.bind-session-sheet').boundingBox();
+    assert.ok(lowWindow.y>=46 && lowWindow.y+lowWindow.height<=405,JSON.stringify(lowWindow));
+    await page.locator('.bind-session-sheet .settings-close').click();
+    await page.setViewportSize({width:1820,height:740});
     // Switch from the conversation to a single terminal and back to a mixed window.
     await a.locator('.cc-text').click();
     await dest.locator('.session-window-row[data-window-id="@2"] .session-window-label').click();

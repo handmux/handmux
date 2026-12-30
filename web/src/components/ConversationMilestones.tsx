@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { ListChecksIcon, TargetIcon, XIcon } from './icons.jsx';
 import type {
   ConversationGoal,
@@ -56,13 +57,14 @@ export function ConversationPlanSheet({
 }) {
   const open = plan != null && conversationPlanSteps(plan).length > 0;
   useBackButton(open, onClose);
+  const panel = useDesktopPanelFocus(open);
   if (!open || !plan) return null;
   const { steps, completed } = planMeta(plan);
   const title = t('chat.plan.historyTitle');
   return (
     <>
       <div className="conversation-plan-backdrop" onClick={onClose} />
-      <section className="conversation-plan-sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <section {...panel} className="conversation-plan-sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="tool-sheet-grip" />
         <header className="conversation-plan-sheet-head">
           <span className="conversation-plan-icon" aria-hidden="true"><ListChecksIcon /></span>
@@ -141,6 +143,7 @@ export function ConversationGoalSheet({
   onClose: () => void;
 }) {
   useBackButton(goal != null, onClose);
+  const panel = useDesktopPanelFocus(goal != null);
   if (!goal) return null;
   const tokens = Number(goal.tokensUsed);
   const budget = goal.tokenBudget == null ? Number.NaN : Number(goal.tokenBudget);
@@ -148,7 +151,7 @@ export function ConversationGoalSheet({
   return (
     <>
       <div className="conversation-goal-backdrop" onClick={onClose} />
-      <section className="conversation-goal-menu" role="dialog" aria-modal="true"
+      <section {...panel} className="conversation-goal-menu" role="dialog" aria-modal="true"
         aria-label={t('chat.goal.title')}>
         <div className="tool-sheet-grip" />
         <header className="conversation-goal-head">

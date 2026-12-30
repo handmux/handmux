@@ -3,10 +3,12 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { downloadImage, shareImage } from '../imageActions.js';
 import { mimeFromName } from '../mime.js';
 import ActionSheet from './ActionSheet.jsx';
+import { DesktopOverlayPortal } from '../overlays/OverlayHost.js';
 import { useToast } from '../overlays/Toast.js';
 import { t } from '../i18n';
 import { MoreHorizontalIcon } from './icons.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import './desktopToolContents.css';
 
 const MAX = 6;            // max zoom multiplier over fit-to-width
 const LONG_PRESS_MS = 500; // hold this long (single finger, no drag) → save
@@ -21,6 +23,7 @@ interface GestureFlags { moved: boolean; lpFired: boolean; pinched: boolean }
 export interface ImageViewerProps {
   url?: string | null;
   name: string;
+  overlayActive?: boolean;
 }
 
 const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -34,7 +37,7 @@ const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
 // `url` is the already-fetched object-URL (revoked by the tab on close, never here). Transform is
 // applied to the <img> (layout-size untouched), so offsetWidth/Height give the fitted size for pan
 // clamping. GIF animates on its own; SVG via <img> can't run scripts.
-export default function ImageViewer({ url, name }: ImageViewerProps) {
+export default function ImageViewer({ url, name, overlayActive = true }: ImageViewerProps) {
   const [view, setView] = useState<ImageView>({ s: 1, x: 0, y: 0 });
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null); // scale + pan (px)
   const toast = useToast();
@@ -52,7 +55,12 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
   const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flags = useRef<GestureFlags>({ moved: false, lpFired: false, pinched: false });
   const lastTap = useRef(0);
-  useBackButton(menuOpen, () => setMenuOpen(false));
+  useBackButton(overlayActive && menuOpen, () => setMenuOpen(false));
+  useEffect(() => {
+    if (overlayActive) return;
+    if (lpTimer.current !== null) clearTimeout(lpTimer.current);
+    setMenuOpen(false);
+  }, [overlayActive]);
   useEffect(() => {
     setMenuOpen(false);
     setView({ s: 1, x: 0, y: 0 });
@@ -183,7 +191,7 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
     }
   };
 
-  return (
+  return <>
     <div
       ref={wrapRef}
       className="doc-image-wrap"
@@ -212,8 +220,12 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
         <button type="button" className="doc-image-more" aria-label={t('common.more')} aria-haspopup="dialog" aria-expanded={menuOpen}
           onClick={() => { setShareError(''); setMenuOpen(true); }}><MoreHorizontalIcon /></button>
       </div>
+    </div>
+    {/* Menu coordinates use the viewport. Keep menu clicks outside the
+        image's pointer capture, including when the viewer is in a dialog. */}
+    {overlayActive && menuOpen && <DesktopOverlayPortal className="image-actions-overlay">
       <ActionSheet
-        open={menuOpen}
+        open
         subtitle={shareError}
         title={name || t('imageviewer.imageTitle')}
         actions={[
@@ -222,6 +234,6 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
         ]}
         onClose={() => setMenuOpen(false)}
       />
-    </div>
-  );
+    </DesktopOverlayPortal>}
+  </>;
 }

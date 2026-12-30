@@ -60,7 +60,7 @@ import {
   ConversationCopyControls,
   useConversationLongPressCopy,
 } from '../hooks/useConversationLongPressCopy.js';
-import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { DesktopOverlayPortal, OverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
 
 const BOTTOM_REJOIN_PX = 2;
 const BOTTOM_JUMP_THRESHOLD_PX = 80;
@@ -315,6 +315,8 @@ export default function AgentConversationView({
   const [atBottom, setAtBottom] = useState(true);
   const [compactionDetail, setCompactionDetail] = useState<TranscriptMessage | null>(null);
   const [sheetKey, setSheetKey] = useState<string | null>(null);
+  const toolSheetRef = useRef<HTMLDivElement>(null);
+  const desktopOverlay = useDesktopOverlay();
   const [planSheet, setPlanSheet] = useState<ConversationPlan | null>(null);
   const [goalSheet, setGoalSheet] = useState<ConversationGoal | null>(null);
   const [questionTarget, setQuestionTarget] = useState<{
@@ -383,7 +385,8 @@ export default function AgentConversationView({
   };
 
   const copy = useConversationLongPressCopy({
-    viewRef,
+    // A desktop tool dialog is outside the transcript DOM. Bind selection to its copy roots.
+    viewRef: desktopOverlay && sheetKey !== null ? toolSheetRef : viewRef,
     scrollRef,
     resolveBlock: resolveConversationCopyBlock,
     resetKey: sessionId,
@@ -1089,13 +1092,14 @@ export default function AgentConversationView({
           ...(compactionDetail.summaryTruncated ? { truncated: true } : {}),
         }} onClose={() => setCompactionDetail(null)} />
       )}
-      {sheetMessage?.tool && (
-        <ToolSheet onAuthFail={onAuthFail} tool={sheetMessage.tool} running={runningTools.has(sheetMessage)}
+      {(sheetMessage?.tool || planSheet || goalSheet) && <DesktopOverlayPortal>
+        {sheetMessage?.tool && <ToolSheet sheetRef={toolSheetRef}
+          onAuthFail={onAuthFail} tool={sheetMessage.tool} running={runningTools.has(sheetMessage)}
           copyId={`tool-sheet:${sheetKey}`}
-          onClose={() => setSheetKey(null)} />
-      )}
-      <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
-      <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
+          onClose={() => setSheetKey(null)} />}
+        <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
+        <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
+      </DesktopOverlayPortal>}
       {menuMessage && <OverlayPortal>
         <ActionSheet open title={t('common.more')} onClose={() => setMessageMenu(null)} actions={[
           { key: 'copy', label: t('common.copy'), onClick: async () => {
@@ -1156,7 +1160,7 @@ export default function AgentConversationView({
         </div>
       </OverlayPortal>}
     </div>
-    {/* Dock both sheets to the conversation page, including the composer. */}
+    {/* On touch layouts both sheets cover the conversation page, including the composer. */}
     {review && <InteractionForm review={review} onClose={() => setReviewTarget(null)} />}
     {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
       initialText={questionTarget.initialText ?? ''}

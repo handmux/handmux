@@ -33,6 +33,8 @@ import {
   XIcon,
 } from './icons.jsx';
 import { ConversationPlanSheet } from './ConversationMilestones.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
+import { ConversationPopover } from './ConversationPopover.js';
 
 const TERMINAL_GOALS = new Set(['blocked', 'usageLimited', 'budgetLimited', 'complete']);
 const EDIT_RENEW_RETRY_MS = 1_000;
@@ -82,6 +84,8 @@ export function AgentConversationMilestoneControls({
   const [draft, setDraft] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState('');
+  const goalPanel = useDesktopPanelFocus(goalOpen);
+  const clearPanel = useDesktopPanelFocus<HTMLDivElement>(goalOpen && confirmClear);
   useBackButton(goalOpen && confirmClear, () => setConfirmClear(false));
   useBackButton(goalOpen, () => setGoalOpen(false));
   useEffect(() => {
@@ -169,7 +173,7 @@ export function AgentConversationMilestoneControls({
       </OverlayPortal>}
       {goalOpen && <OverlayPortal chatTone={chatTone} keyboardInset={keyboardInset}>
         <div className="conversation-goal-backdrop" onClick={() => setGoalOpen(false)} />
-        <section className="conversation-goal-menu" role="dialog" aria-modal="true"
+        <section {...goalPanel} className="conversation-goal-menu" role="dialog" aria-modal="true"
           aria-label={t('chat.goal.title')}>
           <div className="tool-sheet-grip" />
           <header className="conversation-goal-head">
@@ -215,7 +219,7 @@ export function AgentConversationMilestoneControls({
         </section>
         {confirmClear && <div className="settings-confirm-backdrop conversation-goal-confirm-backdrop"
           onClick={() => setConfirmClear(false)}>
-          <div className="settings-confirm" role="alertdialog" aria-modal="true"
+          <div {...clearPanel} className="settings-confirm" role="alertdialog" aria-modal="true"
             onClick={(event) => event.stopPropagation()}>
             <h2>{t('chat.goal.clearConfirmTitle')}</h2><p>{t('chat.goal.clearConfirmBody')}</p>
             <div className="settings-confirm-actions">
@@ -326,6 +330,8 @@ export function AgentConversationQueueControl({
   const [editor, setEditor] = useState<QueueEditorState | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleting, setDeleting] = useState<ConversationQueueItem | null>(null);
+  const editPanel = useDesktopPanelFocus<HTMLDivElement>(!!editor);
+  const deletePanel = useDesktopPanelFocus<HTMLDivElement>(!!deleting);
   const [actionError, setActionError] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const editorRef = useRef(editor);
@@ -593,7 +599,7 @@ export function AgentConversationQueueControl({
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) event.preventDefault();
         }}>
-        <div className="settings-confirm cc-queue-edit-dialog" role="dialog" aria-modal="true"
+        <div {...editPanel} className="settings-confirm cc-queue-edit-dialog" role="dialog" aria-modal="true"
           onClick={(event) => event.stopPropagation()}>
           <h2>{t('chat.queue.editTitle')}</h2>
           <textarea ref={editorTextareaRef} autoFocus value={editor.draft} readOnly={savingEdit}
@@ -612,7 +618,7 @@ export function AgentConversationQueueControl({
       <div className="settings-confirm-backdrop cc-queue-dialog-backdrop" onClick={() => {
         setDeleting(null); setDeleteError('');
       }}>
-        <div className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
+        <div {...deletePanel} className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
           onClick={(event) => event.stopPropagation()}>
           <h2>{t('chat.queue.removeTitle')}</h2><p>{t('chat.queue.removeBody')}</p>
           {deleteError && <p className="cc-queue-dialog-error" role="status">{deleteError}</p>}
@@ -668,9 +674,12 @@ export function AgentConversationContextControl({
   const context = controller.snapshot?.context ?? (restartEnabled || commands.length ? unknownContext : undefined);
   const [open, setOpen] = useState(false);
   const [worktree, setWorktree] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const { copied, copy } = useCopyFeedback(JSON.stringify([sessionId, context?.cwd, worktree]));
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const clearPanel = useDesktopPanelFocus<HTMLDivElement>(confirmClear);
+  const restartPanel = useDesktopPanelFocus<HTMLDivElement>(confirmRestart && canRestart);
   const [commandBusy, setCommandBusy] = useState<ConversationCommand | null>(null);
   const commandInFlight = useRef(false);
   const commandGeneration = useRef(0);
@@ -724,15 +733,12 @@ export function AgentConversationContextControl({
     }
   };
   return <>
-    <button type="button" className={`cc-context-trigger ${percent === null ? 'unknown' : level}`}
+    <button ref={trigger} type="button" className={`cc-context-trigger ${percent === null ? 'unknown' : level}`}
       aria-label={percent === null ? t('chat.context.unavailableAria')
         : t('chat.status.aria', { percent: Math.round(percent) })}
       onClick={() => setOpen((value) => !value)}><ContextRing percent={percent} /></button>
-    {open && <>
-      <div className="cc-context-backdrop" data-conversation-overlay
-        onClick={() => setOpen(false)} />
-      <section className="cc-context-popover" data-conversation-overlay role="dialog" aria-modal="true"
-        aria-label={t('chat.status.title')}>
+    {open && <ConversationPopover anchor={trigger} className="cc-context-popover"
+      backdrop="cc-context-backdrop" close={() => setOpen(false)} label={t('chat.status.title')}>
         <div className="cc-context-popover-title"><span>{t('chat.status.title')}</span>
           <span className={`cc-status-activity ${activity}`}><i />{activityLabel}</span></div>
         <div className="cc-context-list">
@@ -776,12 +782,11 @@ export function AgentConversationContextControl({
             </div>
           )}
         </div>
-      </section>
-    </>}
+    </ConversationPopover>}
     {confirmClear && <OverlayPortal>
       <div className="settings-confirm-backdrop cc-context-restart-confirm-backdrop" data-conversation-overlay
         onClick={() => setConfirmClear(false)}>
-        <div className="settings-confirm" role="alertdialog" aria-modal="true"
+        <div {...clearPanel} className="settings-confirm" role="alertdialog" aria-modal="true"
           aria-labelledby="conversation-clear-title" aria-describedby="conversation-clear-hint"
           onClick={(event) => event.stopPropagation()}>
           <h2 id="conversation-clear-title">{t('chat.commands.clearConfirmTitle')}</h2>
@@ -798,7 +803,7 @@ export function AgentConversationContextControl({
       <OverlayPortal>
         <div className="settings-confirm-backdrop cc-context-restart-confirm-backdrop"
           data-conversation-overlay onClick={() => setConfirmRestart(false)}>
-          <div className="settings-confirm" role="alertdialog" aria-modal="true"
+          <div {...restartPanel} className="settings-confirm" role="alertdialog" aria-modal="true"
             aria-labelledby="conversation-restart-title" aria-describedby="conversation-restart-hint"
             onClick={(event) => event.stopPropagation()}>
             <h2 id="conversation-restart-title">{t('chat.restart.confirmTitle')}</h2>
@@ -833,6 +838,7 @@ export function AgentConversationPermissionControl({
   controller,
 }: { controller: AgentConversationControlsController }) {
   const permission = controller.snapshot?.permission;
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   useBackButton(open, () => setOpen(false));
@@ -841,16 +847,12 @@ export function AgentConversationPermissionControl({
   }, [permission]);
   if (!permission) return null;
   return <>
-    <button type="button" className="cc-permission-trigger"
+    <button ref={trigger} type="button" className="cc-permission-trigger"
       aria-label={t('chat.status.permissionMode')} onClick={() => setOpen(true)}>
       {modeLabel(permission.mode)}<ChevronDownIcon />
     </button>
-    {open && <>
-      <div className="cc-context-backdrop" data-conversation-overlay
-        onClick={() => setOpen(false)} />
-      <section className="cc-context-popover cc-permission-popover" data-conversation-overlay
-        role="dialog" aria-modal="true"
-        aria-label={t('chat.status.permissionMode')}>
+    {open && <ConversationPopover anchor={trigger} className="cc-context-popover cc-permission-popover"
+      backdrop="cc-context-backdrop" close={() => setOpen(false)} label={t('chat.status.permissionMode')}>
         <div className="cc-context-popover-title"><span>{t('chat.status.permissionMode')}</span></div>
         <div className="cc-context-permission-options" role="radiogroup">
           {permission.options.map((mode) => <button type="button" role="radio" key={mode}
@@ -873,8 +875,7 @@ export function AgentConversationPermissionControl({
           </button>)}
         </div>
         {error && <div className="cc-context-error" role="status">{error}</div>}
-      </section>
-    </>}
+    </ConversationPopover>}
   </>;
 }
 

@@ -13,8 +13,8 @@ export function useFileCopy(scope: string | null, revision?: unknown) {
   useLayoutEffect(() => setManual(null), [scope, revision]);
 
   const copy = (text: string, button?: string) => feedback.copy(text, button ?? null);
-  const fallback = manual !== null && <OverlayPortal>
-    <ActionSheet open title={t('doc.manualCopy')} onClose={() => setManual(null)}>
+  const fallback = manual !== null && <OverlayPortal className="file-copy-overlay">
+    <ActionSheet open centered title={t('doc.manualCopy')} onClose={() => setManual(null)}>
       <textarea className="file-copy-text" aria-label={t('doc.manualCopy')} value={manual} readOnly rows={5}
         autoFocus onFocus={event => event.currentTarget.select()} />
     </ActionSheet>

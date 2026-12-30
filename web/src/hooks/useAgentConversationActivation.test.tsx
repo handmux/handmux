@@ -6,6 +6,7 @@ import {
   describeConversationActivation,
 } from '../agentConversationActivationApi.js';
 import AgentConversationActivationGuide from '../components/AgentConversationActivationGuide.js';
+import { OverlayProvider } from '../overlays/OverlayHost.js';
 import ConversationRecoveryGuide from '../components/ConversationRecoveryGuide.js';
 import { useConversationActivationTarget } from '../conversationActivationTarget.js';
 import { useAgentConversationActivation } from './useAgentConversationActivation.js';
@@ -240,6 +241,25 @@ describe('AgentConversationActivationGuide', () => {
     error: null,
     activate: vi.fn(async () => {}),
     retry: vi.fn(),
+  });
+
+  it('keeps desktop activation confirmation above the pane and cancels it with Escape', () => {
+    const controller = readyController();
+    const { container } = render(<OverlayProvider device="desktop">
+      <div className="desktop-grid">
+        <AgentConversationActivationGuide run={run} controller={controller} onActivationChange={vi.fn()} onTerminal={vi.fn()} />
+      </div>
+    </OverlayProvider>);
+    const trigger = screen.getByRole('button', { name: '启用对话视图' });
+    fireEvent.click(trigger);
+    const alert = screen.getByRole('alertdialog');
+    expect(container.contains(alert)).toBe(false);
+    expect(alert.closest('.overlay-layer .settings-confirm-backdrop')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '取消' }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(controller.activate).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it.each(['codex','future-agent'])('restores the managed page for %s and requires destructive confirmation', async (agentId) => {

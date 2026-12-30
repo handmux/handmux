@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { hasDeviceSession } from '../authSession.js';
 import Settings from '../components/Settings.jsx';
 import UsagePage from '../components/UsagePage.jsx';
@@ -59,6 +60,7 @@ export function SettingsLayers({ settings, authentication, access, account, work
   const { termRef } = handles;
   const { hasNewNotif, openNotifInbox } = pushInbox;
   const { showServerReloadDialog } = viewport;
+  const reloadPanel = useDesktopPanelFocus<HTMLDivElement>(showServerReloadDialog);
 
   return (<>
       <UsagePage
@@ -106,7 +108,7 @@ export function SettingsLayers({ settings, authentication, access, account, work
       {showServerReloadDialog && (
         <OverlayPortal>
           <div className="settings-confirm-backdrop server-reload-dialog-backdrop">
-            <div className="settings-confirm server-reload-dialog" role="alertdialog" aria-modal="true"
+            <div {...reloadPanel} className="settings-confirm server-reload-dialog" role="alertdialog" aria-modal="true"
               aria-labelledby="server-reload-title" aria-describedby="server-reload-hint"
               onClick={(event) => event.stopPropagation()}>
               <h2 id="server-reload-title">{t('app.serverUpdatedTitle')}</h2>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AgentRunRef } from '../agentCatalog.js';
 import type { AgentConversationActivationController } from '../hooks/useAgentConversationActivation.js';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
+import { DesktopOverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
 import { t } from '../i18n';
 import AgentStartupGuide from './AgentStartupGuide.js';
 import RecoveryCommand from './RecoveryCommand.js';
@@ -18,6 +20,14 @@ export default function AgentConversationActivationGuide({
   run, controller, onTerminal, onActivationChange,
 }: AgentConversationActivationGuideProps) {
   const [confirming, setConfirming] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const desktop = useDesktopOverlay();
+  useModalFocusTrap({
+    active: desktop && confirming, dialogRef, initialFocusRef: cancel,
+    returnFocusRef: trigger, onClose: () => setConfirming(false),
+  });
   const [showTerminalHint, setShowTerminalHint] = useState(false);
   const submittingRef = useRef(false);
   const runRef = useRef(run);
@@ -82,6 +92,7 @@ export default function AgentConversationActivationGuide({
         </div>
       ) : null}
       primaryAction={!starting && !connecting && !timedOut && !paneGone ? {
+        ref: trigger,
         disabled: controller.status === 'loading',
         onClick: () => {
           if (controller.descriptor) setConfirming(true);
@@ -91,22 +102,22 @@ export default function AgentConversationActivationGuide({
           : !controller.descriptor ? t('common.retry') : t('chat.managedGuide.start'),
       } : null}
       secondaryAction={{label:t('chat.session.openTerminal'),onClick:onTerminal}}>
-      {confirming && (
+      {confirming && <DesktopOverlayPortal>
         <div className="settings-confirm-backdrop" onClick={() => setConfirming(false)}>
-          <div className="settings-confirm" role="alertdialog" aria-modal="true"
+          <div ref={dialogRef} className="settings-confirm" role="alertdialog" aria-modal="true"
             aria-labelledby="conversation-takeover-title" aria-describedby="conversation-takeover-hint"
             onClick={(event) => event.stopPropagation()}>
             <h2 id="conversation-takeover-title">{t('chat.managedGuide.confirmTitle')}</h2>
             <p id="conversation-takeover-hint">{t('chat.managedGuide.confirmHint')}</p>
             <div className="settings-confirm-actions">
-              <button type="button" autoFocus onClick={() => setConfirming(false)}>{t('common.cancel')}</button>
+              <button ref={cancel} type="button" autoFocus onClick={() => setConfirming(false)}>{t('common.cancel')}</button>
               <button type="button" className="danger" onClick={() => { void start(); }}>
                 {t('chat.managedGuide.confirmAction')}
               </button>
             </div>
           </div>
         </div>
-      )}
+      </DesktopOverlayPortal>}
     </AgentStartupGuide>
   );
 }

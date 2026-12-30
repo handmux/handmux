@@ -315,6 +315,12 @@ export default function DocView({
   useBackButton(overlayActive && infoOpen, () => setInfoOpen(false));
   useBackButton(overlayActive && tocOpen, () => setTocOpen(false));
   useBackButton(overlayActive && findOpen, () => closeFind());
+  useEffect(() => {
+    if (!overlayActive) {
+      setInfoOpen(false);
+      setTocOpen(false);
+    }
+  }, [overlayActive]);
 
   // Outline for the 目录 drawer, and the anchor targets for in-document links. Heading ids are assigned
   // here (the rendered HTML carries none) from the heading TEXT, so `[见第 2 节](#第-2-节)` resolves to
@@ -547,7 +553,7 @@ export default function DocView({
   }
 
   if (type === 'image') {
-    return <ImageViewer url={content} name={name} />;
+    return <ImageViewer url={content} name={name} overlayActive={overlayActive} />;
   }
 
   const isHtml = type === 'html';
@@ -733,7 +739,7 @@ export default function DocView({
       {imageView && (
         <div className="md-img-viewer">
           <button className="md-img-viewer-close" onClick={closeImageView} aria-label={t('common.close')}>✕</button>
-          <ImageViewer url={imageView.url} name={imageView.name} />
+          <ImageViewer url={imageView.url} name={imageView.name} overlayActive={overlayActive} />
         </div>
       )}
 

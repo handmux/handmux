@@ -2,6 +2,9 @@ import {useState} from 'react';
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import AdoptProjectItemSheet from '../src/components/AdoptProjectItemSheet.js';
+import ActionSheet from '../src/components/ActionSheet.js';
+import {OverlayProvider} from '../src/overlays/OverlayHost.js';
+import {useDesktopMenuAnchor} from '../src/overlays/desktopMenu.js';
 import {AgentCatalogProvider} from '../src/agentCatalog.js';
 import {adoptProjectAgent,listProjectAgentCandidates,adoptProjectTerminal,listProjectTerminalCandidates} from '../src/projectTask/api.js';
 import type {Project,ProjectAgentCandidate,ProjectAgentRole} from '../src/projectTask/contracts.js';
@@ -23,6 +26,39 @@ function confirmMove() {
  fireEvent.click(within(dialog).getByRole('button',{name:'移入项目'}));
 }
 describe('Project Agent adoption picker',()=>{
+ it.each(['agent', 'terminal'] as const)('keeps desktop %s focus in the picker and returns to the project menu trigger',async kind=>{
+  vi.mocked(listProjectTerminalCandidates).mockResolvedValue([{...candidate,currentCommand:'zsh'}]);
+  function ProjectActions() {
+   useDesktopMenuAnchor(true);
+   const [stage,setStage]=useState('closed');
+   const close=()=>setStage('closed');
+   return <OverlayProvider device="desktop"><div className="app" data-device="desktop">
+    <button onClick={()=>setStage('menu')}>更多</button>
+    <ActionSheet management open={stage==='menu'} title="管理" onClose={close}
+      actions={[{key:'adopt',label:'移入',onClick:()=>setStage('picker')}]}/>
+    {stage==='picker' && (kind==='agent' ? sheet({onClose:close})
+      : <AdoptProjectItemSheet project={project} kind="terminal" onClose={close} onAdopted={()=>{}}/>)}
+   </div></OverlayProvider>;
+  }
+  render(<ProjectActions/>);
+  const more=screen.getByRole('button',{name:'更多'});
+  more.focus();
+  fireEvent.keyDown(more,{key:'Enter'});
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole('button',{name:'移入'}));
+  const row=await screen.findByRole('button',{name:/分屏 0/});
+  const close=screen.getByRole('button',{name:'关闭'});
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close,{key:'Tab',shiftKey:true});
+  expect(document.activeElement).toBe(row);
+  fireEvent.click(row);
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'取消'}));
+  expect(document.activeElement).toBe(row);
+  fireEvent.keyDown(row,{key:'Tab'});
+  expect(document.activeElement).toBe(close);
+  fireEvent.click(close);
+  await waitFor(()=>expect(document.activeElement).toBe(more));
+ });
  it('cancels without moving the pane or closing the picker and retires the prompt on project change',async()=>{
   const onClose=vi.fn();
   const view=render(sheet({onClose}));

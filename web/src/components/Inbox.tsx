@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { InboxIcon, AgentMark } from './icons.jsx';
 import { VIEW_LABEL, relTime, viewCounts } from '../inbox.js';
 import { t } from '../i18n';
@@ -60,6 +61,7 @@ export default function Inbox({
   const counts = viewCounts(rows);
 
   const [enabling, setEnabling] = useState(false);
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open);
   const [enableErr, setEnableErr] = useState(false);
   const showEnable = groups.length === 0 && hooksStatus === 'absent';
   const doEnable = async (): Promise<void> => {
@@ -85,7 +87,7 @@ export default function Inbox({
       {open && (
         <>
           <div className="inbox-backdrop" onClick={onClose} />
-          <div className="inbox-panel" role="dialog" aria-label={t('inbox.title')}>
+          <div {...panel} className="inbox-panel" role="dialog" aria-label={t('inbox.title')}>
             <div className="inbox-head">
               <span>{t('inbox.title')}</span>
               {/* 进行中/已完成/需要你 tally, top-right of the panel, in line with the 收件箱 title. */}

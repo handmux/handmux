@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangelogEntry } from '../changelog.js';
 import { t, getLangCode } from '../i18n';
+import { DesktopOverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 
 interface Props {
   open: boolean;
@@ -9,10 +11,15 @@ interface Props {
 }
 
 export default function Changelog({ open, onClose, onRead }: Props) {
-  return open ? <ReleasePage onClose={onClose} onRead={onRead} /> : null;
+  const desktop = useDesktopOverlay();
+  return open ? <DesktopOverlayPortal>
+    {desktop && <div className="management-page-backdrop" aria-hidden="true" onClick={onClose} />}
+    <ReleasePage onClose={onClose} onRead={onRead} />
+  </DesktopOverlayPortal> : null;
 }
 
 function ReleasePage({ onClose, onRead }: { onClose: () => void; onRead: Props['onRead'] }) {
+  const panel = useDesktopPanelFocus<HTMLDivElement>();
   const [entries, setEntries] = useState<ChangelogEntry[] | null>(null);
   const read = useRef(false);
   const [failed, setFailed] = useState(false);
@@ -31,7 +38,7 @@ function ReleasePage({ onClose, onRead }: { onClose: () => void; onRead: Props['
     }
   }, [entries, onRead]);
   return (
-    <div className="settings-page changelog-page" role="dialog" aria-label={t('changelog.title')} aria-modal="true">
+    <div {...panel} className="settings-page changelog-page" role="dialog" aria-label={t('changelog.title')} aria-modal="true">
       <header className="settings-page-head">
         <button type="button" className="settings-page-back" onClick={onClose} aria-label={t('common.back')}>‹</button>
         <h1>{t('changelog.title')}</h1>

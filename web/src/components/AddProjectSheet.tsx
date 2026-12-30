@@ -4,6 +4,7 @@ import { useBackButton } from '../hooks/useBackButton.js';
 import DirPicker from './DirPicker.jsx';
 import type { Project } from '../projectTask/contracts.js';
 import BindPicker from './BindPicker.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { ChevronRightIcon, FolderIcon, XIcon } from './icons.jsx';
 
 export interface ProjectDraft { name: string; rootPath: string; description: string }
@@ -24,6 +25,7 @@ const EMPTY_IDS: readonly string[] = [];
 
 export default function AddProjectSheet({ open, onClose, onSubmit, projects = EMPTY_PROJECTS, boundIds = EMPTY_IDS, loading = false, catalogError = null, onRetry = () => {}, onBind = () => {} }: Props) {
   const [view, setView] = useState<'pick' | 'new'>('pick');
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open, view);
   const [name, setName] = useState('');
   const [rootPath, setRootPath] = useState('');
   const [description, setDescription] = useState('');
@@ -56,7 +58,7 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
   const available = projects.filter(project => !boundIds.includes(project.id) && !project.archivedAt);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={close} />
-    <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-label={t('project.add')} aria-modal="true" aria-busy={busy || undefined}>
+    <div {...panel} className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-label={t('project.add')} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
       <div className="settings-head">
         <button type="button" className={`bind-sheet-back${view === 'pick' ? ' is-hidden' : ''}`} aria-label={t('common.back')} tabIndex={view === 'pick' ? -1 : 0}

@@ -35,6 +35,26 @@ function controller(overrides: Partial<AgentConversationControlsController> = {}
 }
 
 describe('Agent Conversation controls UI', () => {
+  it('keeps desktop queue editing and removal inside the active dialog', async () => {
+    const control = controller({snapshot:{queue:{
+      canEdit:true, canSteer:false, canRemove:true, items:[{id:'q1',text:'queued',createdAt:1}],
+    }}});
+    render(<OverlayProvider device="desktop">
+      <AgentConversationQueueControl controller={control}/>
+    </OverlayProvider>);
+    fireEvent.click(screen.getByRole('button', {name:'queued'}));
+    const textarea = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(textarea);
+    fireEvent.keyDown(textarea, {key:'Tab', shiftKey:true});
+    expect(document.activeElement).toBe(screen.getByRole('button', {name:'取消'}));
+    fireEvent.click(screen.getByRole('button', {name:'取消'}));
+    fireEvent.click(screen.getByRole('button', {name:'删除排队消息'}));
+    expect(document.activeElement).toBe(screen.getByRole('button', {name:'取消'}));
+    fireEvent.click(screen.getByRole('button', {name:'取消'}));
+    await act(async () => {});
+    expect(control.queueAction).not.toHaveBeenCalledWith('remove','q1');
+  });
+
   it('offers only declared commands beside restart and confirms new sessions at the top layer', async () => {
     const command = vi.fn(async () => {});
     render(<AgentConversationContextControl sessionId="session-1" controller={controller({

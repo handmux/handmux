@@ -13,6 +13,7 @@ import ActionSheet from './ActionSheet.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import UsageActionMenu from './UsageActionMenu.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 
 interface UsageWindow {
   id: string;
@@ -651,6 +652,7 @@ function ApiAccountForm({ mode, account, providerType, returnFocus, onClose, onS
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const keyInputRef = useRef<HTMLInputElement | null>(null);
   const needsKey = mode !== 'rename';
+  const panel = useDesktopPanelFocus<HTMLDivElement>();
   const safe = credentialTransportSafe();
   const validName = isApiAccountNameValid(name);
   useEffect(() => () => requestRef.current?.abort(), []);
@@ -688,7 +690,7 @@ function ApiAccountForm({ mode, account, providerType, returnFocus, onClose, onS
   return (
     <>
       <div className="settings-backdrop api-form-backdrop" onClick={cancelAndClose} />
-      <div className="settings-card api-account-form" role="dialog" aria-modal="true"
+      <div {...panel} className="settings-card api-account-form" role="dialog" aria-modal="true"
         aria-label={t(`apiBalance.form.${mode}`)}>
         <div className="settings-head">
           <span className="settings-title">{t(`apiBalance.form.${mode}`)}</span>
@@ -895,6 +897,7 @@ export default function UsagePage({ open, onClose, onAuthFail }: {
   onAuthFail?: () => void;
 }) {
   const [tab, setTab] = useState<'subscription' | 'api'>('subscription');
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open);
   const [data, setData] = useState<UsageSnapshot | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -980,7 +983,7 @@ export default function UsagePage({ open, onClose, onAuthFail }: {
     <OverlayPortal>
       <>
         <div className="settings-backdrop usage-backdrop" onClick={onClose} />
-        <div className="settings-card usage-card" role="dialog" aria-label={t('usage.title')} aria-modal="true">
+        <div {...panel} className="settings-card usage-card" role="dialog" aria-label={t('usage.title')} aria-modal="true">
           <div className="settings-head usage-card-head">
             <span className="settings-title">{t('usage.title')}</span>
             <button type="button" className="settings-close" onClick={onClose} aria-label={t('common.close')}>✕</button>

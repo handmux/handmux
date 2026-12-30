@@ -1,5 +1,8 @@
 import { useToast } from '../overlays/Toast.js';
-import { useEffect, useState } from 'react';
+import { DesktopOverlayPortal, useDesktopOverlay } from '../overlays/OverlayHost.js';
+import { placeDesktopMenu } from '../overlays/desktopMenu.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   loadFavs, editFavLists, addFavResult, removeFavByIdentity, moveFavBesideByIdentity,
   updateFavResult, transferFavResult,
@@ -136,18 +139,45 @@ interface DropdownProps {
 
 function Dropdown({ value, options, onChange, placeholder }: DropdownProps) {
   const [open, setOpen] = useState(false);
+  const desktop = useDesktopOverlay();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useDesktopPanelFocus<HTMLDivElement>(open);
   const cur = options.find((o) => o.value === value);
   useBackButton(open, () => setOpen(false));
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const list = menu.ref.current;
+    const card = button?.closest('.cmd-addcard');
+    if (!desktop || !open || !button || !list || !card) return;
+    // The card itself scrolls in a short PWA window. Keep the list outside
+    // that clip and use the card's safe top edge for native titlebar clearance.
+    const place = () => {
+      const box = button.getBoundingClientRect();
+      const above = box.top - card.getBoundingClientRect().top - 6;
+      const below = window.innerHeight - box.bottom - 14;
+      list.style.width = box.width + 'px';
+      list.style.maxHeight = Math.min(216, Math.max(above, below)) + 'px';
+      const y = above > below ? box.top - list.offsetHeight - 6 : box.bottom + 6;
+      placeDesktopMenu(list, box.left, y);
+    };
+    place();
+    window.addEventListener('resize', place);
+    card.addEventListener('scroll', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      card.removeEventListener('scroll', place);
+    };
+  }, [desktop, open, menu.ref]);
   return (
     <div className="cmd-dd">
-      <button type="button" className={`cmd-dd-btn${open ? ' open' : ''}`} onClick={() => setOpen((o) => !o)}
+      <button ref={trigger} type="button" className={`cmd-dd-btn${open ? ' open' : ''}`} onClick={() => setOpen((o) => !o)}
         aria-haspopup="listbox" aria-expanded={open}>
         <span className={cur ? undefined : 'cmd-dd-ph'}>{cur ? cur.label : placeholder}</span><ChevronDownIcon />
       </button>
       {open && (
-        <>
+        <DesktopOverlayPortal>
           <div className="cmd-dd-scrim" onClick={() => setOpen(false)} />
-          <div className="cmd-dd-menu" role="listbox">
+          <div {...menu} className="cmd-dd-menu" role="listbox">
             {options.map((o) => (
               <button key={o.value} type="button" role="option" aria-selected={o.value === value}
                 className={`cmd-dd-opt${o.value === value ? ' on' : ''}`}
@@ -157,7 +187,7 @@ function Dropdown({ value, options, onChange, placeholder }: DropdownProps) {
               </button>
             ))}
           </div>
-        </>
+        </DesktopOverlayPortal>
       )}
     </div>
   );
@@ -221,6 +251,7 @@ interface AddCardProps {
 }
 
 function AddCard({ scopes, cfg, edit, onAdd, onUpdate, onClose }: AddCardProps) {
+  const panel = useDesktopPanelFocus<HTMLDivElement>();
   const seedKey = edit && edit.fav.kind === 'key' ? parseKeyFav(edit.fav) : null;
   const [tab, setTab] = useState<'key' | 'msg'>(
     edit ? (edit.fav.kind === 'key' ? 'key' : 'msg') : 'msg',
@@ -257,7 +288,8 @@ function AddCard({ scopes, cfg, edit, onAdd, onUpdate, onClose }: AddCardProps) 
   return (
     <>
       <div className="cmd-backdrop cmd-add-backdrop" onClick={onClose} />
-      <div className={`cmd-addcard${tab === 'msg' ? ' form-dialog' : ''}`} role="dialog" aria-label={edit ? t('cmd.editItem') : t('cmd.addTitle')}>
+      <div {...panel} className={`cmd-addcard${tab === 'msg' ? ' form-dialog' : ''}`} role="dialog" aria-modal="true"
+        aria-label={edit ? t('cmd.editItem') : t('cmd.addTitle')}>
         <div className="cmd-addcard-head">
           <span className="cmd-title">{edit ? t('cmd.editItem') : t('cmd.addTitle')}</span>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
@@ -410,6 +442,7 @@ export default function CmdFavEditor({
     return () => clearTimeout(timer);
   }, [undo]);
   useBackButton(!!card, () => setCard(null));
+  const panel = useDesktopPanelFocus<HTMLDivElement>();
   const finishAdd = (): void => {
     reloadAll();
     setUndo(null);
@@ -507,9 +540,9 @@ export default function CmdFavEditor({
   };
 
   return (
-    <>
+    <DesktopOverlayPortal>
       <div className="cmd-backdrop" onClick={onClose} />
-      <div className="cmd-panel cmd-editor" role="dialog" aria-label={title}>
+      <div {...panel} className="cmd-panel cmd-editor" role="dialog" aria-modal="true" aria-label={title}>
         <div className="cmd-head">
           <span className="cmd-title">{title}</span>
           <button className="cmd-add-open" onClick={() => { toast.dismiss(); setCard({ edit: null }); }} aria-label={t('cmd.addTitle')}><PlusIcon /></button>
@@ -535,6 +568,6 @@ export default function CmdFavEditor({
       </div>
       {card && <AddCard scopes={scopes} cfg={cardCfg} edit={card.edit}
         onAdd={(...args) => edit(() => doAdd(...args))} onUpdate={(...args) => edit(() => doUpdate(...args))} onClose={() => setCard(null)} />}
-    </>
+    </DesktopOverlayPortal>
   );
 }

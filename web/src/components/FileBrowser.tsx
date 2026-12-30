@@ -247,6 +247,8 @@ export default function FileBrowser({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     setUploadIssue(null);
+    setMenuFor(null);
+    setRootMenuOpen(false);
     return () => { toast.dismiss(); };
   }, [scope, toast]);
   const rootDdRef = useRef<HTMLDivElement | null>(null); // root-prefix dropdown container (for outside-tap close)

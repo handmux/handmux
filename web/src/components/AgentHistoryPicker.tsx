@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import { historyError, listAgentHistory } from '../agentHistory.js';
 import type { AgentHistoryRef, HistoryRow, HistorySource } from '../agentHistory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { formatRelativeTime } from '../format.js';
 import { getLangCode, t } from '../i18n';
 import { CheckIcon, ChevronRightIcon, ClockIcon, InfoIcon, PlusIcon, RefreshIcon } from './icons.js';
@@ -32,6 +33,7 @@ interface SheetProps {
 
 // Keep the form mounted so returning from the list preserves fields, launcher drafts and scroll.
 export function AgentHistorySheet({title, onClose, className, busy, children, initialPage}: SheetProps) {
+  const panel = useDesktopPanelFocus<HTMLDivElement>(true, title);
   const [page, setPage] = useState<Props | undefined>(initialPage);
   const back = () => setPage(undefined);
   const opener = useRef<HTMLButtonElement | null>(null);
@@ -40,7 +42,7 @@ export function AgentHistorySheet({title, onClose, className, busy, children, in
   }, [page]);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={page ? back : onClose}/>
-    <div className={['settings-card bind-session-sheet',className,page && 'agent-history-sheet'].filter(Boolean).join(' ')}
+    <div {...panel} className={['settings-card bind-session-sheet',className,page && 'agent-history-sheet'].filter(Boolean).join(' ')}
       role="dialog" aria-label={page ? t('agentHistory.title',{agent:page.label}) : title} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div style={{display:page ? 'none' : 'contents'}}>

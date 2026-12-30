@@ -179,6 +179,9 @@ it('shields the workspace, wraps desktop Tab and restores focus after dismissal'
     show(true);
     const dismiss = container.querySelector('.settings-dismiss');
     expect(document.activeElement).toBe(dismiss);
+    dismiss.dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', bubbles:true, cancelable:true}));
+    expect(document.activeElement).toBe(container.querySelector('.settings-index button'));
+    dismiss.focus();
     dismiss.dispatchEvent(new KeyboardEvent('keydown', { key:'Tab', shiftKey:true, bubbles:true, cancelable:true }));
     expect(document.activeElement).toBe([...container.querySelectorAll('button:not(:disabled), a[href]')].at(-1));
     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Tab', bubbles:true, cancelable:true }));

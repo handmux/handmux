@@ -115,7 +115,7 @@ function DesktopCell({ctx,current,cell,hasSelection,realtime,activeLayer,maximiz
   return <section className={`desktop-cell pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}
     data-active={active || undefined}
     data-pane={pane.id} hidden={hidden} aria-label={terminalPaneLabel(pane)}
-    onContextMenu={tools.onContextMenu} onPointerDownCapture={event => {
+    onMouseDown={tools.onMouseDown} onContextMenu={tools.onContextMenu} onPointerDownCapture={event => {
       if (event.button === 0 && event.currentTarget.contains(event.target as Node)) select();
     }}
     onFocusCapture={event => { if (event.currentTarget.contains(event.target)) select(); }}

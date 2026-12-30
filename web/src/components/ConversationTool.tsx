@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { t } from '../i18n';
 import { fetchImageUrl } from '../api.js';
 import { UnauthorizedError } from '../apiErrors.js';
@@ -427,18 +428,21 @@ function ToolImagePreview({ path, onAuthFail }: { path: string | null; onAuthFai
 }
 
 export function ToolSheet({
+  sheetRef,
   tool,
   running,
   onClose,
   copyId,
   onAuthFail,
 }: {
+  sheetRef?: RefObject<HTMLDivElement>;
   tool: ConversationToolProjection | null;
   onAuthFail?: (() => void) | undefined;
   running: boolean;
   onClose: () => void;
   copyId: string;
 }) {
+  const panel = useDesktopPanelFocus<HTMLDivElement>(!!tool, undefined, sheetRef);
   if (!tool) return null;
   const edit = !!(tool.diff && (tool.diff.hunks?.length || tool.diff.created));
   const command = toolCommandText(tool);
@@ -446,7 +450,8 @@ export function ToolSheet({
   return (
     <>
       <div className="tool-sheet-backdrop" onClick={onClose} />
-      <div className={`tool-sheet${edit ? ' tool-sheet-edit' : ''}`} role="dialog" aria-modal="true">
+      <div {...panel} className={`tool-sheet${edit ? ' tool-sheet-edit' : ''}`} role="dialog" aria-modal="true"
+        aria-label={tool.name || t('conversationTool.tool')}>
         <div className="tool-sheet-grip" />
         <button type="button" className="cmd-close tool-sheet-x" aria-label={t('common.close')} onClick={onClose}>
           <XIcon />

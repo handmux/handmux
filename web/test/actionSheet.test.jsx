@@ -25,13 +25,13 @@ const fire = (node, type) => act(() => node.dispatchEvent(new MouseEvent(type, {
 const sheetBtns = () => [...container.querySelectorAll('.sheet-action')];
 
 describe('ActionSheet', () => {
-  it('keeps desktop management focus inside the dialog and skips destructive actions initially', () => {
+  it.each([true, false])('keeps desktop menu focus inside and skips destructive actions initially (management=%s)', (management) => {
     container.className = 'app';
     container.dataset.device = 'desktop';
-    render({ open: true, management: true, title: '窗口管理', onClose: vi.fn(), actions: [
+    render({ open: true, management, title: '窗口管理', onClose: vi.fn(), actions: [
       { key: 'delete', label: '删除', danger: true }, { key: 'rename', label: '重命名' },
     ] });
-    const close = container.querySelector('.management-sheet .settings-close');
+    const close = container.querySelector('.action-sheet .settings-close');
     const cancel = container.querySelector('.sheet-cancel');
     expect(document.activeElement).toBe(sheetBtns()[1]);
     cancel.focus();
@@ -39,6 +39,39 @@ describe('ActionSheet', () => {
     expect(document.activeElement).toBe(close);
     close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
     expect(document.activeElement).toBe(cancel);
+  });
+
+  it('preserves autofocus and cycles only accessible controls in centered desktop dialogs', () => {
+    container.className = 'app';
+    container.dataset.device = 'desktop';
+    render({ open: true, centered: true, title: '复制', onClose: vi.fn(), children: <>
+      <textarea autoFocus readOnly value="copy" />
+      <button tabIndex={-1}>Skipped</button>
+      <input type="hidden" />
+      <button disabled tabIndex={0}>Disabled</button>
+      <div hidden><button>Hidden</button></div>
+      <div style={{display:'none'}}><button>Collapsed</button></div>
+      <div style={{visibility:'hidden'}}><button>Invisible</button></div>
+      <div inert=""><button>Inactive</button></div>
+    </> });
+    const field = container.querySelector('textarea');
+    const cancel = container.querySelector('.sheet-cancel');
+    const tab = (shiftKey=false) => document.activeElement.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, shiftKey }));
+    expect(document.activeElement).toBe(field);
+    expect(tab()).toBe(false);
+    expect(document.activeElement).toBe(cancel);
+    expect(tab(true)).toBe(false);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves native Tab navigation on touch layouts intact', () => {
+    container.className = 'app';
+    container.dataset.device = 'mobile';
+    render({ open: true, centered: true, title: '复制', onClose: vi.fn(), children: <textarea autoFocus /> });
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    container.querySelector('textarea').dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
   });
 
   it('renders one button per action plus 取消', () => {

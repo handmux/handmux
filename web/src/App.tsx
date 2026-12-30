@@ -150,7 +150,7 @@ function AppContent() {
   const projectTargets = useProjectTargets({ projects, navigation, workspace, projectEntry, inbox, projectOpening });
   const inboxNavigation = useOpenInboxRow({ inboxState, projectTargets, navigation, workspace, entryRequests, inbox, layout,
     sessionSelection, projectOpening });
-  const viewport = useViewport({ input, settings });
+  const viewport = useViewport({ input, settings, desktop: preferences.device === 'desktop' });
   const account = useLogout({ access, workspace, surface, projects, forms, workspaceRecoveryDialog, settings, layout,
     paneRequests });
   const terminalManagement = useTerminalManagement({ management, workspace, boundSessions, authentication, topologyUpdates, windowSelection,
@@ -200,7 +200,7 @@ function AppContent() {
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
     <TerminalToneContext.Provider value={terminalTone}>
-    <OverlayProvider keyboardInset={inset} chatTone={chatTone} className={rootView === 'project' ? 'project-ui' : ''}>
+    <OverlayProvider device={device} keyboardInset={inset} chatTone={chatTone} className={rootView === 'project' ? 'project-ui' : ''}>
       <div className={`app${layout.wide ? ' desktop-layout' : ''}${rootView === 'project' ? ' project-ui' : ''}`} data-chat-tone={chatTone}
         data-terminal-tone={terminalTone} data-device={device} data-split={layout.tools || undefined}
         data-sidebar={layout.mode}

@@ -3,6 +3,7 @@ import { getSessionTopology, type TmuxSession } from '../../api.js';
 import { sameOwner, siblingLabels } from '../../components/desktopNavigationOrder.js';
 import { useBackButton } from '../../hooks/useBackButton.js';
 import { wrapModalTab } from '../../hooks/useModalFocusTrap.js';
+import { placeDesktopMenu } from '../../overlays/desktopMenu.js';
 import { t } from '../../i18n';
 import { terminalSessionLabel } from '../../terminalSessions.js';
 import type { HostWindow } from '../../workspace/types.js';
@@ -107,8 +108,7 @@ function TransferSubmenu({opener, back, children}: {
       const { left, right } = parent.getBoundingClientRect();
       const top = trigger.getBoundingClientRect().top;
       const x = right + menu.offsetWidth + 12 <= window.innerWidth ? right + 4 : left - menu.offsetWidth - 4;
-      menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
-      menu.style.top = Math.max(8, Math.min(top, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+      placeDesktopMenu(menu, x, top);
     };
     place();
     menu.focus({preventScroll:true});
@@ -128,7 +128,7 @@ function TransferSubmenu({opener, back, children}: {
   return <div className="window-transfer-layer" onClick={event => { if (event.currentTarget === event.target) back(); }}>
     <div role="dialog" aria-modal="true" aria-label={t('app.transferTo')} className="window-transfer-submenu"
       ref={panel} tabIndex={-1} onKeyDown={event => {
-        if (event.key === 'Tab') wrapModalTab(event.currentTarget,event);
+        if (event.key === 'Tab') wrapModalTab(event.currentTarget,event,{navigateWithin:true});
         if (event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); back(); }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();

@@ -7,6 +7,7 @@ import { ApiError } from '../apiErrors.js';
 import { getOrphanKill, setOrphanKill } from '../storage.js';
 import AgentHistoryPicker, { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
 import { historyError } from '../agentHistory.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 
 type Source = { processStart: number } & (
   | { manual: true; agent: string; agentLabel: string }
@@ -107,6 +108,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
     choice, onChange: (next: HistoryChoice) => { setChoice(next); setError(''); },
   };
   const sessionId = source?.manual ? choice?.ref.sessionId : source?.state === 'idle' ? source.sessionId : undefined;
+  const panel = useDesktopPanelFocus<HTMLDivElement>(!history);
 
   const submit = async (): Promise<void> => {
     if (busy || !target || !source || !sessionId) return;
@@ -239,6 +241,6 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
   </AgentHistorySheet>;
   return <>
     <div className="settings-backdrop" onClick={close} />
-    <div className="settings-card form-dialog" role="dialog" aria-label={title} aria-modal="true">{form}</div>
+    <div {...panel} className="settings-card form-dialog" role="dialog" aria-label={title} aria-modal="true">{form}</div>
   </>;
 }

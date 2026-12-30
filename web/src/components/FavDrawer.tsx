@@ -1,4 +1,6 @@
 import { DeleteConfirmation } from './DeleteConfirmation.js';
+import { DesktopOverlayPortal } from '../overlays/OverlayHost.js';
+import { useDesktopPanelFocus } from '../hooks/usePanelFocus.js';
 import { useToast } from '../overlays/Toast.js';
 import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
 import { useEffect, useRef, useState } from 'react';
@@ -33,6 +35,7 @@ export default function FavDrawer({
   historyOnly = false,
 }: FavDrawerProps) {
   const toast = useToast();
+  const panel = useDesktopPanelFocus<HTMLDivElement>(open);
   const [deleting, setDeleting] = useState<string | null>(null);
   useEffect(() => { if (!open) setDeleting(null); }, [open]);
   const { copied, copy } = useCopyFeedback(open ? mode : '');
@@ -61,11 +64,12 @@ export default function FavDrawer({
   };
 
   return (
-    <>
+    <DesktopOverlayPortal>
       {deleting && recent.includes(deleting) && onDelete && <DeleteConfirmation kind="history" subject={deleting}
         onClose={() => setDeleting(null)} onConfirm={() => onDelete(deleting)} />}
       <div className="cmd-backdrop" onClick={onClose} />
-      <div className={`cmd-panel${historyOnly ? ' history' : ''}`} role="dialog" aria-label={t(historyOnly ? 'dock.history' : 'fav.title')}>
+      <div {...panel} className={`cmd-panel${historyOnly ? ' history' : ''}`} role="dialog" aria-modal="true"
+        aria-label={t(historyOnly ? 'dock.history' : 'fav.title')}>
         <div className="cmd-head">
           <span className="cmd-title">{historyOnly ? t('dock.history') : t('fav.title')}</span>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
@@ -106,6 +110,6 @@ export default function FavDrawer({
           )}
         </div>
       </div>
-    </>
+    </DesktopOverlayPortal>
   );
 }

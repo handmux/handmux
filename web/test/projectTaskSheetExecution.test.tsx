@@ -5,6 +5,7 @@ const api=vi.hoisted(()=>({getProjectTask:vi.fn(),updateProjectTask:vi.fn(),appl
 vi.mock('../src/projectTask/api.js',()=>api);
 import ProjectTaskSheet from '../src/projectTask/ProjectTaskSheet.js';
 import ProjectTasks from '../src/projectTask/ProjectTasks.js';
+import {OverlayProvider} from '../src/overlays/OverlayHost.js';
 const role:ProjectAgentRole={id:'role',projectId:'project',name:'Builder',agentId:'codex',responsibilities:'Build',version:1,createdAt:'now',updatedAt:'now'};
 const base:ProjectTaskRecord={id:'task',projectId:'project',description:'A long task description',title:'Title',type:'task',status:'in-progress',assigneeRoleId:'role',result:'Old result',returnReason:'Fix the edge case',progressNote:'',version:5,createdAt:'now',updatedAt:'now'};
 let initialHistory:unknown;
@@ -13,6 +14,15 @@ afterEach(async()=>{cleanup();await waitFor(()=>expect(window.history.state).toE
 const props=()=>({projectId:'project',taskId:'task',roles:[role],rolesError:null,onRetryRoles:vi.fn(),onClose:vi.fn(),onSaved:vi.fn(),onDeleted:vi.fn(),onViewExecution:vi.fn()});
 
 describe('task repair and execution entry',()=>{
+ it('keeps Tab inside the desktop task form',()=>{
+  render(<OverlayProvider device="desktop"><ProjectTaskSheet {...props()} taskId={null}/></OverlayProvider>);
+  const dialog=screen.getByRole('dialog');
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  const cancel=within(dialog).getByRole('button',{name:'取消'});
+  cancel.focus();
+  fireEvent.keyDown(cancel,{key:'Tab'});
+  expect(document.activeElement).toBe(within(dialog).getByRole('button',{name:'关闭'}));
+ });
  it('offers explicit continue rather than review and keeps its request identity after a lost response',async()=>{
   api.getProjectTask.mockResolvedValue({...base,needsContinuation:true});
   api.applyProjectTaskAction.mockRejectedValue(new Error('Response lost'));
