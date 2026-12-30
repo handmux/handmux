@@ -13,9 +13,15 @@ it.each([session,{name:'rex:main',id:'rx:main',backend:'rex' as const}])('rechec
  const read=vi.fn().mockResolvedValueOnce(rows(ids,owner)).mockResolvedValueOnce(rows(['@2','@1','@3'],owner)).mockResolvedValueOnce(rows(['@2','@3','@1'],owner));
  const swap=vi.fn().mockResolvedValue(undefined);
  const result=await reorderWindows(owner,ids,'@1',2,{read,swap});
- expect(swap.mock.calls).toEqual([['@1','@2'],['@1','@3']]);
+ expect(swap.mock.calls).toEqual([['@1','@2',owner],['@1','@3',owner]]);
  expect(result.map(w=>w.id)).toEqual(['@2','@3','@1']);
  expect(read).toHaveBeenCalledTimes(3);
+});
+it.each([session,{name:'rex:main',id:'rx:main',backend:'rex' as const}])('sends tmux neighbors in current order but moves the Rex source first for $id',async owner=>{
+ const read=vi.fn().mockResolvedValueOnce(rows(ids,owner)).mockResolvedValueOnce(rows(['@2','@1','@3'],owner));
+ const swap=vi.fn();
+ await reorderWindows(owner,ids,'@2',0,{read,swap});
+ expect(swap.mock.calls).toEqual([owner.backend==='rex'?['@2','@1',owner]:['@1','@2',owner]]);
 });
 it('stops before swapping stale windows or applying a second swap after remote closure',async()=>{
  for(const changed of [rows(ids,{...session,epoch:'new'}),rows(['@1','@2']),rows(['@2','@1','@3'])]){

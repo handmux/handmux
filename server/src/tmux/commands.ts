@@ -658,9 +658,15 @@ export async function killSession(id: string, expected?: TmuxSession): Promise<v
   await runTmux(['kill-session', '-t', id]);
 }
 
-// Swap two windows' positions (indices) within a session. -d keeps the active window unchanged so
-// reordering from the phone doesn't yank the PC's focus to the swapped window. The window ids are
-// unchanged — only their order in list-windows flips.
-export async function swapWindows(a: string, b: string): Promise<void> {
-  await runTmux(['swap-window', '-d', '-s', a, '-t', b]);
+// Check the original left-to-right order inside the write. W iterates the session's actual
+// windows in index order (indices can have gaps). Delimit both IDs and exclude shared links.
+export async function swapWindows(left: string, right: string, expected: TmuxSession) {
+  if (!isWindowId(left) || !isWindowId(right) || left === right) throw new Error('Invalid window pair');
+  const guard = [
+    sessionWriteGuard(expected.id, expected), '#{==:#{session_grouped},0}',
+    `#{m:*|${left}:0|${right}:0|*,|#{W:#{window_id}:#{window_linked}|}}`,
+  ].reduce((a, b) => `#{&&:${a},${b}}`);
+  const swap = tmuxCommand(['swap-window', '-d', '-s', `${expected.id}:${left}`, '-t', `${expected.id}:${right}`]);
+  const result = await runTmux(['if-shell', '-F', '-t', `=${expected.name}:`, guard, swap, 'display-message -p stale']);
+  return result.trim() ? 'stale' : 'swapped';
 }

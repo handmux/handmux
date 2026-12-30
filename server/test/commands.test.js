@@ -766,23 +766,74 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
 });
 
 describe('swapWindows (integration)', () => {
-  it('swaps two windows positions in the session order', async () => {
+  it('does not exchange windows across sessions after another client transfers either one', async () => {
     if (!hasTmux) return;
-    const s = await windowOwner(SES);
-    let a, b;
+    const from = SES + '_swap_from', to = SES + '_swap_to';
+    await execFile('tmux', ['new-session', '-d', '-s', from]);
     try {
-      a = (await newWindow(s, null, 'swap-a')).id; // created first → lower index → comes first
-      b = (await newWindow(s, null, 'swap-b')).id;
-      const before = (await listWindows(s.id)).map((w) => w.id);
-      expect(before.indexOf(a)).toBeLessThan(before.indexOf(b));
-
-      await swapWindows(a, b);
-
-      const after = (await listWindows(s.id)).map((w) => w.id);
-      expect(after.indexOf(b)).toBeLessThan(after.indexOf(a)); // positions flipped
+      await execFile('tmux', ['new-session', '-d', '-s', to]);
+      const source = await windowOwner(from);
+      const target = await windowOwner(to);
+      const [{id: a}] = await listWindows(source.id);
+      const {id: b} = await newWindow(source);
+      const ids = async session => (await listWindows(session.id)).map(w => w.id);
+      const original = await ids(target);
+      expect(await transferWindow(a, source, target, undefined, false)).toBe('moved');
+      for (const [left, right] of [[a, b], [b, a]]) {
+        const result = await swapWindows(left, right, source);
+        expect(await ids(source)).toEqual([b]);
+        expect(await ids(target)).toEqual([...original, a]);
+        expect(result).toBe('stale');
+      }
+      const {id: c} = await newWindow(source);
+      expect(await transferWindow(b, source, target, undefined, false)).toBe('moved');
+      expect(await swapWindows(a, b, source)).toBe('stale');
+      expect(await ids(source)).toEqual([c]);
+      expect(await ids(target)).toEqual([...original, a, b]);
     } finally {
-      if (a) { try { await execFile('tmux', ['kill-window', '-t', a]); } catch {} }
-      if (b) { try { await execFile('tmux', ['kill-window', '-t', b]); } catch {} }
+      for (const name of [from, to]) await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+    }
+  });
+
+  it('guards session generation and ordered adjacency across gaps in window indices', async () => {
+    if (!hasTmux) return;
+    const name = SES + "_swap ' $test";
+    await execFile('tmux', ['new-session', '-d', '-s', name]);
+    try {
+      const owner = await windowOwner(name);
+      for (const index of [20, 30]) await execFile('tmux', ['new-window', '-d', '-t', owner.id + ':' + index]);
+      const [{id: a}, {id: b}, {id: c}] = await listWindows(owner.id);
+      expect(await swapWindows(a, b, { ...owner, epoch: '1:1' })).toBe('stale');
+      expect(await swapWindows(a, b, { ...owner, id: (await windowOwner(SES)).id })).toBe('stale');
+      expect(await swapWindows(a, b, { ...owner, name: SES })).toBe('stale');
+      expect(await swapWindows(a, c, owner)).toBe('stale');
+      expect(await swapWindows(a, b, owner)).toBe('swapped');
+      expect(await swapWindows(a, b, owner)).toBe('stale');
+      expect(await swapWindows(a, c, owner)).toBe('swapped');
+      expect((await listWindows(owner.id)).map(w => w.id)).toEqual([b, c, a]);
+    } finally {
+      await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+    }
+  });
+
+  it('leaves shared links and grouped session order unchanged', async () => {
+    if (!hasTmux) return;
+    const name = SES + '_swap_shared', peer = name + '_peer';
+    await execFile('tmux', ['new-session', '-d', '-s', name]);
+    try {
+      const owner = await windowOwner(name);
+      const [{id: a}] = await listWindows(owner.id);
+      const {id: b} = await newWindow(owner);
+      for (const id of [a, b]) {
+        await execFile('tmux', ['link-window', '-d', '-s', id, '-t', SES + ':']);
+        expect(await swapWindows(a, b, owner)).toBe('stale');
+        await execFile('tmux', ['unlink-window', '-t', SES + ':' + id]);
+      }
+      await execFile('tmux', ['new-session', '-d', '-s', peer, '-t', owner.id]);
+      expect(await swapWindows(a, b, owner)).toBe('stale');
+      expect((await listWindows(peer)).map(w => w.id)).toEqual([a, b]);
+    } finally {
+      for (const id of [peer, name]) await execFile('tmux', ['kill-session', '-t', '=' + id]).catch(() => {});
     }
   });
 });

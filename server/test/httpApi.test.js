@@ -128,7 +128,7 @@ describe('REST API', () => {
       newWindow: vi.fn(async () => ({ id: '@9' })),
       renameSession: vi.fn(async () => {}),
       renameWindow: vi.fn(async () => {}),
-      swapWindows: vi.fn(async () => {}),
+      swapWindows: vi.fn(async () => 'swapped'),
       splitPane: vi.fn(async () => '%91'),
       killPane: vi.fn(async () => {}),
       killWindow: vi.fn(async () => 'deleted'),
@@ -138,7 +138,7 @@ describe('REST API', () => {
     await auth(request(app).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession }).expect(201);
     await auth(request(app).patch('/api/sessions')).send({ id: '$0', name: 'renamed' }).expect(200);
     await auth(request(app).patch('/api/windows')).send({ id: '@1', name: 'renamed' }).expect(200);
-    await auth(request(app).post('/api/windows/swap')).send({ a: '@1', b: '@2' }).expect(200);
+    await auth(request(app).post('/api/windows/swap')).send({ a: '@1', b: '@2', expected: windowSession }).expect(200);
     await auth(request(app).post('/api/panes/split')).send({ pane: '%1', dir: 'h' }).expect(201);
     await auth(request(app).delete('/api/panes?pane=%2')).expect(204);
     await auth(request(app).delete('/api/windows?window=@2&scope=window')).send({expected: windowSession}).expect(204);
@@ -820,10 +820,26 @@ describe('REST API', () => {
     expect(workspace.requestReconcile).toHaveBeenCalledOnce();
   });
 
-  it('POST /windows/swap swaps two windows', async () => {
-    const cmds = { ...baseCommands, swapWindows: vi.fn(async () => {}) };
-    await auth(request(appWith(cmds)).post('/api/windows/swap')).send({ a: '@1', b: '@2' }).expect(200);
-    expect(cmds.swapWindows).toHaveBeenCalledWith('@1', '@2');
+  it('POST /windows/swap verifies the live owner and reconciles only a confirmed swap', async () => {
+    const workspace = { requestReconcile: vi.fn() };
+    const swapWindows = vi.fn().mockResolvedValueOnce('swapped').mockResolvedValueOnce('stale')
+      .mockRejectedValueOnce(new Error("can't find session: main"));
+    const live = { ...windowSession, logicalId: 'live' };
+    const listSessions = vi.fn(async () => [live]);
+    const api = request(appWith({ ...baseCommands, listSessions, swapWindows }, workspace));
+    const post = expected => auth(api.post('/api/windows/swap')).send({ a: '@1', b: '@2', expected });
+    for (const expected of [undefined, { id: '$0', name: 'main' }, { ...live, epoch: '1:101' },
+      { ...live, name: 'old' }, { ...live, logicalId: 'old' }, { ...live, backend: 'rex' }]) {
+      expect((await post(expected).expect(409)).body.code).toBe('TMUX_TOPOLOGY_CHANGED');
+    }
+    listSessions.mockResolvedValueOnce([{ ...live, projectOwned: true }]);
+    await post(live).expect(409);
+    expect(swapWindows).not.toHaveBeenCalled();
+    await post(windowSession).expect(200, { ok: true });
+    expect(swapWindows).toHaveBeenCalledWith('@1', '@2', live);
+    await post(live).expect(409);
+    await post(live).expect(409);
+    expect(workspace.requestReconcile).toHaveBeenCalledOnce();
   });
 
   it('POST /windows/swap rejects a bad window id and does not swap', async () => {

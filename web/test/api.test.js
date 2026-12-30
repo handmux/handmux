@@ -434,12 +434,17 @@ describe('api request timeout', () => {
     }));
   });
 
-  it('swapWindows POSTs to /api/windows/swap with the two ids', async () => {
+  it('swapWindows sends the expected tmux owner and preserves the Rex request', async () => {
     const fetchMock = vi.fn(async () => jsonRes(200, { ok: true }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(swapWindows('@1', '@2')).resolves.toEqual({ ok: true });
+    const expected = { id: '$1', name: 'work', epoch: '1:101' };
+    await expect(swapWindows('@1', '@2', expected)).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledWith('/api/windows/swap', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ a: '@1', b: '@2' }),
+      method: 'POST', body: JSON.stringify({ a: '@1', b: '@2', expected }),
+    }));
+    await swapWindows('rex:w:2', 'rex:w:1', { id: 'rex:s:1', name: 'rex:work', backend: 'rex' });
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/windows/swap', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ a: 'rex:w:2', b: 'rex:w:1' }),
     }));
   });
 

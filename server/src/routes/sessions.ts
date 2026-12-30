@@ -19,7 +19,7 @@ interface SessionCommands {
   renameSession(sessionId: string, name: string, expected?: TmuxSession): Promise<unknown>;
   killSession(sessionId: string, expected?: TmuxSession): Promise<unknown>;
   renameWindow(windowId: string, name: string): Promise<unknown>;
-  swapWindows(firstWindowId: string, secondWindowId: string): Promise<unknown>;
+  swapWindows: typeof import('../tmux/commands.js').swapWindows;
   transferWindow: typeof import('../tmux/commands.js').transferWindow;
   killWindow: typeof import('../tmux/commands.js').killWindow;
   splitPane(paneId: string, direction: 'h' | 'v', cwd: string): Promise<string>;
@@ -284,18 +284,23 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
   });
 
   r.post('/windows/swap', async (req: Request, res: Response, next: NextFunction) => {
-    const { a, b } = requestBody(req);
+    const { a, b, expected } = requestBody(req);
     if (!isTerminalWindowId(a) || !isTerminalWindowId(b)) return res.status(400).json({ error: 'bad window id' });
     if (a === b) return res.status(400).json({ error: 'same window' });
-    // swap-window is non-destructive and reversible, so unlike DELETE we don't re-verify the windows
-    // server-side — the client only ever swaps adjacent windows of the open session.
+    const stale = () => res.status(409).json({ code: 'TMUX_TOPOLOGY_CHANGED',
+      error: 'Window or terminal changed. Refresh the page and try moving the window again.' });
     try {
       if (isWindowId(a) && isWindowId(b)) {
-        await commands.swapWindows(a, b);
+        if (!isRecord(expected) || !isSessionId(expected.id) || !expected.epoch || expected.backend !== undefined) return stale();
+        const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, expected.id, expected);
+        if (!verified || await commands.swapWindows(a, b, verified.target) !== 'swapped') return stale();
         notify('requestReconcile');
       } else await terminalBackends.moveRexWindow(a, b, res);
       return res.json({ ok: true });
-    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
+    } catch (e) {
+      if (missingTmuxTarget(e, 'session') || missingTmuxTarget(e, 'window')) return stale();
+      if (!replyTerminalError(res, e)) return next(e);
+    }
   });
 
   r.delete('/windows', async (req: Request, res: Response, next: NextFunction) => {

@@ -2086,7 +2086,7 @@ describe('App automatic navigation identities', () => {
             api.getSessionTopology.mockResolvedValue([{session,windows:[...windows].reverse()}]);
           });
           fireEvent.click(screen.getByRole('button',{name:'上移'}));await flush();
-          expect(api.swapWindows).toHaveBeenCalledWith('@2','@1');
+          expect(api.swapWindows).toHaveBeenCalledWith('@1','@2',session);
           expect(windowBarProps().windows.map(item => item.id)).toEqual(['@2','@1']);
         }
       }

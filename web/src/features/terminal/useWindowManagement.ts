@@ -263,7 +263,8 @@ export function useWindowManagement({
       return windows.map(hostWindow);
     } catch (error) {
       if (handledAuth(error)) return null;
-      toast.warning(t('app.moveFailed'));
+      toast.warning(error instanceof ApiError && error.status === 409 && error.code === 'TMUX_TOPOLOGY_CHANGED'
+        ? t('app.windowTargetChanged') : t('app.moveFailed'));
       const rows = await read().catch(windowRefreshFailed);
       const fresh = rows?.find(entry => sameOwner(entry.session, session));
       if (fresh) publish(fresh.windows);

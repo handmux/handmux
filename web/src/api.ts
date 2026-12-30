@@ -563,8 +563,8 @@ export async function transferWindow(source: TmuxSession, target: TmuxSession, w
   if (typeof result?.id !== 'string') throw new Error('Invalid window transfer response');
   return result.id;
 }
-export const swapWindows = (a: string, b: string): Promise<unknown> =>
-  req('/api/windows/swap', { method: 'POST', body: JSON.stringify({ a, b }) });
+export const swapWindows = (a: string, b: string, owner: TmuxSession): Promise<unknown> =>
+  req('/api/windows/swap', { method: 'POST', body: JSON.stringify({ a, b, expected: owner.backend === 'rex' ? undefined : owner }) });
 export const splitPane = (pane: string, dir: string): Promise<unknown> =>
   req('/api/panes/split', { method: 'POST', body: JSON.stringify({ pane, dir }) });
 export const closePane = (pane: string): Promise<unknown> =>

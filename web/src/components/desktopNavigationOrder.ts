@@ -37,7 +37,7 @@ export function sameOwner(current: TmuxSession, expected: TmuxSession): boolean 
 
 interface WindowOperations {
   read: () => Promise<TmuxSessionTopology[]>;
-  swap: (source: string, neighbor: string) => Promise<unknown>;
+  swap: (a: string, b: string, owner: TmuxSession) => Promise<unknown>;
 }
 
 // Both backends support an adjacent swap. Never fall back to an old index if another client
@@ -53,7 +53,9 @@ export async function reorderWindows(session: TmuxSession, ids: readonly string[
     if (position === destination) return row.windows;
     const next = position + Math.sign(destination - position);
     const neighbor = expected[next]!;
-    await swap(source, neighbor);
+    // tmux verifies the original left-to-right pair. Rex moves the source relative to its neighbor.
+    if (row.session.backend !== 'rex' && next < position) await swap(neighbor, source, row.session);
+    else await swap(source, neighbor, row.session);
     expected[next] = source;
     expected[position] = neighbor;
     position = next;
