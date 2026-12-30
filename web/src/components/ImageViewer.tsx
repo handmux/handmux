@@ -18,7 +18,7 @@ const DBL_TAP_MS = 300;    // two taps within this → double-tap (toggle 2× / 
 interface Point { x: number; y: number }
 interface ImageView extends Point { s: number }
 interface PinchState { dist: number; s: number }
-interface GestureFlags { moved: boolean; lpFired: boolean; pinched: boolean }
+interface PendingPress { start: Point; timer: ReturnType<typeof setTimeout> }
 
 export interface ImageViewerProps {
   url?: string | null;
@@ -51,14 +51,18 @@ export default function ImageViewer({ url, name, overlayActive = true }: ImageVi
 
   const pointers = useRef<Map<number, Point>>(new Map()); // pointerId → {x,y}
   const pinch = useRef<PinchState | null>(null); // distance + scale at gesture start
-  const pan = useRef<Point | null>(null); // last single-pointer point
-  const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flags = useRef<GestureFlags>({ moved: false, lpFired: false, pinched: false });
+  // Only a stationary, single-pointer press is eligible for a tap or long press.
+  const press = useRef<PendingPress | null>(null);
   const lastTap = useRef(0);
+  const cancelPress = (): void => {
+    if (!press.current) return;
+    clearTimeout(press.current.timer);
+    press.current = null;
+  };
   useBackButton(overlayActive && menuOpen, () => setMenuOpen(false));
   useEffect(() => {
     if (overlayActive) return;
-    if (lpTimer.current !== null) clearTimeout(lpTimer.current);
+    cancelPress();
     setMenuOpen(false);
   }, [overlayActive]);
   useEffect(() => {
@@ -69,7 +73,7 @@ export default function ImageViewer({ url, name, overlayActive = true }: ImageVi
       ++generation.current;
       sharing.current = false;
       toast.dismiss();
-      if (lpTimer.current !== null) clearTimeout(lpTimer.current);
+      cancelPress();
     };
   }, [url, name, toast]);
 
@@ -91,10 +95,6 @@ export default function ImageViewer({ url, name, overlayActive = true }: ImageVi
     setView({ s: scale, x: point.x, y: point.y });
   };
   const zoomBy = (factor: number): void => apply(viewRef.current.s * factor, viewRef.current.x, viewRef.current.y);
-
-  const cancelLongPress = (): void => {
-    if (lpTimer.current !== null) { clearTimeout(lpTimer.current); lpTimer.current = null; }
-  };
 
   // Long-press opens a 保存图片 / 分享图片 menu (the user picks). 保存 = download → lands in the
   // gallery on Android / the Files/Downloads on others (the web can't write the photo album directly).
@@ -130,64 +130,54 @@ export default function ImageViewer({ url, name, overlayActive = true }: ImageVi
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const point = { x: event.clientX, y: event.clientY };
+    pointers.current.set(event.pointerId, point);
+    cancelPress();
     const n = pointers.current.size;
     if (n === 2) {
-      // second finger → start pinch, abort any pending long-press / tap
-      cancelLongPress();
-      flags.current.pinched = true;
       const [a, b] = [...pointers.current.values()];
       if (a && b) pinch.current = { dist: dist(a, b) || 1, s: viewRef.current.s };
     } else if (n === 1) {
-      flags.current.moved = false; flags.current.lpFired = false; flags.current.pinched = false;
-      pan.current = { x: event.clientX, y: event.clientY };
-      cancelLongPress();
-      lpTimer.current = setTimeout(() => {
-        lpTimer.current = null;
-        if (pointers.current.size === 1 && !flags.current.moved) { flags.current.lpFired = true; setShareError(''); setMenuOpen(true); }
+      const timer = setTimeout(() => {
+        press.current = null;
+        setShareError('');
+        setMenuOpen(true);
       }, LONG_PRESS_MS);
+      press.current = { start: point, timer };
     }
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (!pointers.current.has(event.pointerId)) return;
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const previous = pointers.current.get(event.pointerId);
+    if (!previous) return;
+    const point = { x: event.clientX, y: event.clientY };
+    pointers.current.set(event.pointerId, point);
     if (pointers.current.size >= 2 && pinch.current) {
       const [a, b] = [...pointers.current.values()];
       if (a && b) apply(pinch.current.s * (dist(a, b) / pinch.current.dist), viewRef.current.x, viewRef.current.y);
       return;
     }
-    if (pan.current) {
-      const dx = event.clientX - pan.current.x; const dy = event.clientY - pan.current.y;
-      if (Math.abs(dx) > MOVE_TOL || Math.abs(dy) > MOVE_TOL) { flags.current.moved = true; cancelLongPress(); }
-      if (viewRef.current.s > 1) {
-        pan.current = { x: event.clientX, y: event.clientY };
-        apply(viewRef.current.s, viewRef.current.x + dx, viewRef.current.y + dy);
-      }
+    // Measure drift from pointer-down, but pan by just the latest step.
+    const start = press.current?.start;
+    if (start && (Math.abs(point.x - start.x) > MOVE_TOL || Math.abs(point.y - start.y) > MOVE_TOL)) cancelPress();
+    if (viewRef.current.s > 1) {
+      const dx = point.x - previous.x; const dy = point.y - previous.y;
+      apply(viewRef.current.s, viewRef.current.x + dx, viewRef.current.y + dy);
     }
   };
 
   const endPointer = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    cancelLongPress();
-    pointers.current.delete(event.pointerId);
-    if (pointers.current.size === 1) {
-      // pinch ended with one finger still down → resume panning from its position, no jump
-      pinch.current = null;
-      const [p] = [...pointers.current.values()];
-      pan.current = p ? { x: p.x, y: p.y } : null;
-    } else if (pointers.current.size === 0) {
-      const clean = !flags.current.moved && !flags.current.lpFired && !flags.current.pinched;
-      if (clean) {
-        const timestamp = event.timeStamp || 0;
-        if (timestamp - lastTap.current < DBL_TAP_MS) {
-          lastTap.current = 0;
-          viewRef.current.s > 1 ? apply(1, 0, 0) : apply(2, 0, 0); // double-tap: 复位 ↔ 2×
-        } else {
-          lastTap.current = timestamp;
-        }
-      }
-      pinch.current = null; pan.current = null;
-      flags.current = { moved: false, lpFired: false, pinched: false };
+    if (!pointers.current.delete(event.pointerId)) return;
+    if (pointers.current.size < 2) pinch.current = null;
+    const tap = event.type === 'pointerup' && press.current !== null;
+    cancelPress();
+    if (!tap) {
+      lastTap.current = 0;
+    } else if (lastTap.current && event.timeStamp - lastTap.current < DBL_TAP_MS) {
+      lastTap.current = 0;
+      viewRef.current.s > 1 ? apply(1, 0, 0) : apply(2, 0, 0); // double-tap: 复位 ↔ 2×
+    } else {
+      lastTap.current = event.timeStamp;
     }
   };
 

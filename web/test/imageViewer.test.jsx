@@ -14,6 +14,80 @@ const btn = (label) => container.querySelector(`.doc-image-zoom button[aria-labe
 const img = () => container.querySelector('img.doc-image');
 
 describe('ImageViewer', () => {
+  describe('image gestures', () => {
+    const pointer = (type, x, y = 100, id = 1) => act(() => {
+      const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+      Object.defineProperties(event, { pointerId: { value: id }, timeStamp: { value: Date.now() } });
+      img().dispatchEvent(event);
+    });
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      await render({ url: 'blob:x', name: 'a.png' });
+      // jsdom has no layout. Give the image room to pan once zoomed.
+      Object.defineProperties(img(), { offsetWidth: { value: 300 }, offsetHeight: { value: 300 } });
+      Object.defineProperties(img().parentElement, { clientWidth: { value: 300 }, clientHeight: { value: 300 } });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('cancels long press during a slow pan even if the finger returns to the start', () => {
+      click(btn('放大'));
+      pointer('pointerdown', 100);
+      for (const x of [104, 108, 112, 116, 120]) {
+        act(() => vi.advanceTimersByTime(50));
+        pointer('pointermove', x);
+      }
+      expect(img().style.transform).toBe('translate(20px, 0px) scale(1.5)');
+      for (const x of [116, 112, 108, 104, 100]) pointer('pointermove', x);
+      act(() => vi.advanceTimersByTime(300));
+      expect(container.querySelector('.sheet-action')).toBeNull();
+      pointer('pointerup', 100);
+    });
+
+    it('does not count a gradual drag as the first tap of a double tap', () => {
+      click(btn('放大'));
+      pointer('pointerdown', 100);
+      for (const y of [105, 110, 115]) pointer('pointermove', 100, y);
+      pointer('pointerup', 100, 115);
+      act(() => vi.advanceTimersByTime(100));
+      pointer('pointerdown', 100, 115);
+      pointer('pointerup', 100, 115);
+      expect(img().style.transform).toBe('translate(0px, 15px) scale(1.5)');
+    });
+
+    it('ignores a cancelled press and still zooms on two real taps', () => {
+      pointer('pointerdown', 100);
+      pointer('pointercancel', 100);
+      act(() => vi.advanceTimersByTime(100));
+      pointer('pointerdown', 100);
+      pointer('pointerup', 100);
+      expect(img().style.transform).toContain('scale(1)');
+      act(() => vi.advanceTimersByTime(100));
+      pointer('pointerdown', 100);
+      pointer('pointerup', 100);
+      expect(img().style.transform).toContain('scale(2)');
+    });
+
+    it('still opens the menu for a long press with small finger jitter', () => {
+      click(btn('放大'));
+      pointer('pointerdown', 100);
+      for (const x of [103, 98, 102, 99]) pointer('pointermove', x);
+      act(() => vi.advanceTimersByTime(500));
+      expect(container.querySelectorAll('.sheet-action')).toHaveLength(2);
+    });
+
+    it('resumes panning from the remaining finger after a pinch without a long press', () => {
+      pointer('pointerdown', 100);
+      pointer('pointerdown', 150, 100, 2);
+      pointer('pointermove', 200, 100, 2);
+      pointer('pointerup', 100);
+      pointer('pointermove', 205, 100, 2);
+      act(() => vi.advanceTimersByTime(550));
+      expect(img().style.transform).toBe('translate(5px, 0px) scale(2)');
+      expect(container.querySelector('.sheet-action')).toBeNull();
+    });
+  });
+
   it('offers a visible reset and an accessible image action menu', async () => {
     await render({url:'blob:x',name:'a.png'});
     click(btn('放大'));
