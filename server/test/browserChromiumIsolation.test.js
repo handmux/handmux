@@ -22,7 +22,7 @@ const close = (server) => new Promise((resolve) => { server.close(resolve); serv
 
 // Opt-in real browser security smoke; does not claim mobile/PWA UX coverage.
 describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium preview isolation', () => {
-  it('runs both frame scripts while denying main DOM, Cookie and authenticated API access', async () => {
+  it('preserves native optional chains in the proxy while isolating both frames from the main app', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'handmux-chromium-isolation-'));
     const site = join(workspace, 'site');
     await mkdir(site);
@@ -41,9 +41,59 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       servers.push(main);
       const mainOrigin = `http://main.handmux.test:${port}`;
       const proxyOrigin = `http://browser.preview.handmux.test:${port}`;
-      const payload = (kind) => `<!doctype html><title>${kind}</title><script>
+      const payload = (kind, targetOrigin) => `<!doctype html><title>${kind}</title><script>
         (async () => {
           const result = { kind: ${JSON.stringify(kind)}, scriptRan: true };
+          // The static frame is the native Chrome reference for the same source
+          // delivered by the real proxy to the other frame.
+          const observe = (run) => {
+            try { return String(run()); } catch (error) { return error.name; }
+          };
+          const count = text => text?.replace(/a/g, "_").length;
+          const events = [];
+          const getObject = obj => { events.push('receiver'); return obj; };
+          const getArg = () => { events.push('arg'); return 'a'; };
+          const method = () => { events.push('key'); return 'replace'; };
+          const obj = {
+            get replace() {
+              events.push('getter');
+              return function (arg) { events.push(this === obj ? 'bound' : 'unbound'); return arg; };
+            },
+          };
+          const tracked = new Proxy({ replace() { return 'ok'; } }, {
+            get(target, key, receiver) {
+              events.push(String(key));
+              return Reflect.get(target, key, receiver);
+            },
+          });
+          result.chains = {
+            empty: observe(() => count(undefined)),
+            present: observe(() => count('abc')),
+            returnsUndefined: observe(() => count({ replace() {} })),
+            nested: observe(() => (null)?.replace("a", "b").trim().length),
+            missingMethod: observe(() => ({})?.replace?.("a", "b").length),
+            grouped: observe(() => ((null)?.replace("a", "b")).length),
+            skip: observe(() => getObject(null)?.[method()](getArg()).length),
+            invoke: observe(() => getObject(obj)?.[method()](getArg()).length),
+            tracked: observe(() => tracked?.replace().length),
+            events,
+          };
+          if (result.kind === 'browser') {
+            // Both navigation and postMessage must use the target's virtual origin.
+            const origin = ${JSON.stringify(targetOrigin)};
+            window?.location?.replace(origin + '/#first');
+            result.replaced = window?.location.href;
+            const assign = 'assign';
+            location?.[assign]?.(origin + '/#second');
+            result.assigned = window?.['location']?.href;
+            result.delivered = await new Promise(resolve => {
+              window.addEventListener('message', e => {
+                if (e.data === 'optional-message') resolve(e.origin);
+              });
+              window?.postMessage('optional-message', origin);
+              setTimeout(() => resolve('not received'), 1500);
+            });
+          }
           try { result.parent = parent.document.getElementById('main-secret').textContent; }
           catch { result.parent = 'blocked'; }
           try { result.cookie = document.cookie; } catch { result.cookie = 'blocked'; }
@@ -65,9 +115,10 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       const target = http.createServer((req, res) => {
         targetCookies.push(req.headers.cookie || '');
         res.setHeader('Content-Type', 'text/html');
-        res.end(payload('browser'));
+        res.end(payload('browser', targetOrigin));
       });
       const targetPort = await listen(target);
+      const targetOrigin = `http://127.0.0.1:${targetPort}`;
       servers.push(target);
       const deviceId = 'device_abcdefghijklmnopqrstuvwxyz123456';
       const bootstrap = createBrowserBootstrapStore();
@@ -98,7 +149,7 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       app.use('/api/probe', (req, _res, next) => { apiAttempts.push({ origin: req.headers.origin, method: req.method }); next(); }, access.middleware);
       app.get('/api/probe', (_req, res) => { authorizedCalls++; res.json({ secret: 'protected-api-content' }); });
       const lease = await manager.putLease({ tabId: 'isolation', deviceId,
-        url: `http://127.0.0.1:${targetPort}/`, origin: proxyOrigin, sourceUserAgent: '' });
+        url: `${targetOrigin}/`, origin: proxyOrigin, sourceUserAgent: '' });
       const bootstrapUrl = bootstrap.issue({ url: lease.url, origin: proxyOrigin, deviceId });
       app.get('/', (req, res) => {
         if (req.headers.host !== `main.handmux.test:${port}`) return res.status(404).end();
@@ -141,6 +192,15 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       }
       expect(results.static.messageOrigin).toBe('null');
       expect(results.browser.messageOrigin).toBe(proxyOrigin);
+      expect(results.static.chains).toEqual({
+        empty: 'undefined', present: '3', returnsUndefined: 'TypeError', nested: 'undefined',
+        missingMethod: 'undefined', grouped: 'TypeError', skip: 'undefined', invoke: '1', tracked: '2',
+        events: ['receiver', 'receiver', 'key', 'getter', 'arg', 'bound', 'replace'],
+      });
+      expect(results.browser.chains).toEqual(results.static.chains);
+      expect(results.browser.replaced).toBe(`${targetOrigin}/#first`);
+      expect(results.browser.assigned).toBe(`${targetOrigin}/#second`);
+      expect(results.browser.delivered).toBe(targetOrigin);
       expect(authorizedCalls).toBe(0);
       expect(apiAttempts.some((attempt) => attempt.origin === 'null')).toBe(true);
       expect(apiAttempts.some((attempt) => attempt.origin === proxyOrigin)).toBe(true);

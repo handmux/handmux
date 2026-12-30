@@ -7,6 +7,7 @@ import { createBrowserProfilePersistence } from './profilePersistence.js';
 import { claimPublicOrigin } from './originLabel.js';
 import { browserLabelForOrigin } from './originLabel.js';
 import { classifyIp, createBrowserTargetPolicy } from './targetPolicy.js';
+import { installHammerheadOptionalChainCompat, optionalChainScript } from './hammerheadOptionalChain.js';
 import {
   hammerheadRebindHeaders,
   installHammerheadRebindLocationCompat,
@@ -170,7 +171,8 @@ function isLoopbackUrl(raw: string): boolean {
 
 function bridgeScript(channel: string, identity: BrowserSiteIdentity): string {
   const encoded = JSON.stringify(channel);
-  return `${siteVersionNavigatorScript(identity)}
+  return `${optionalChainScript}
+  ${siteVersionNavigatorScript(identity)}
   (() => {
     const channel = ${encoded};
     const hammerhead = window['%hammerhead%'];
@@ -245,7 +247,7 @@ function browserSessionClass(hammerhead: HammerheadApi) {
     }
 
     async getPayloadScript(): Promise<string> { return bridgeScript(this.channel, this.identity); }
-    async getIframePayloadScript(): Promise<string> { return siteVersionNavigatorScript(this.identity); }
+    async getIframePayloadScript(): Promise<string> { return optionalChainScript + siteVersionNavigatorScript(this.identity); }
     getAuthCredentials() { return null; }
     handleAttachment() {}
     handleFileDownload() {}
@@ -310,6 +312,7 @@ export async function createBrowserPreviewManager({
   leaseTtlMs = 2 * 60 * 60 * 1000,
 }: BrowserPreviewManagerOptions = {}) {
   installHammerheadRebindLocationCompat();
+  installHammerheadOptionalChainCompat();
   const ProxyClass = hammerhead.Proxy;
   const SessionClass = browserSessionClass(hammerhead);
   const profilePersistence = suppliedProfilePersistence || createBrowserProfilePersistence({
