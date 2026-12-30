@@ -35,7 +35,7 @@ export function useWorkspaceFiles({
   projectDocumentPane, rootView, retryToolbarDirectory, reader, tools, urlPromptOpen, onOpenUrl,
 }: FileOptions) {
   const { projectFiles } = tools;
-  const [pendingShare, setPendingShare] = useState<File | null>(null); // a File shared in via Web Share Target, awaiting a destination
+  const [pendingShare, setPendingShare] = useState<{ file: File; next(): void } | null>(null);
   const [basePrompt, setBasePrompt] = useState<BasePrompt | null>(null); // { rawPath } while asking for a relative path's base dir
   const toast = useToast();
   // req() throws Error("/api/... -> 404"); map the trailing status to a readable reason.
@@ -113,11 +113,14 @@ export function useWorkspaceFiles({
 
   return {
     onOpenDoc,
-    shareToDirectory(file: File) {
-      if (pendingShare) return false;
-      setPendingShare(file);
-      tools.openShare();
-      return true;
+    shareToDirectory: {
+      pending: !!pendingShare,
+      minimize: tools.files.ownsHistory ? tools.closeFiles : null,
+      resume: pendingShare && !tools.files.open ? tools.openShare : null,
+      open(file: File, next: () => void) {
+        setPendingShare({ file, next });
+        tools.openShare();
+      },
     },
     fileManager: (
       <FileManager
@@ -134,8 +137,12 @@ export function useWorkspaceFiles({
         onMinimize={tools.closeFiles}
         onOpenDoc={onOpenDoc}
         onOpenUrl={onOpenUrl}
-        pendingShare={pendingShare}
-        onPendingConsumed={() => setPendingShare(null)}
+        pendingShare={pendingShare?.file ?? null}
+        onPendingConsumed={() => {
+          // A previous browser may finish after a tab switch and a new handoff.
+          setPendingShare(current => current === pendingShare ? null : current);
+          pendingShare?.next();
+        }}
       />
     ),
     directoryPicker: () => (

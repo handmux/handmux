@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { fetchDir, uploadFile, createDir, UploadAbort } from '../api.js';
-import { startUpload, updateUpload, finishUpload } from '../uploadJob.js';
+import { startUpload, updateUpload, finishUpload, useUploadJob } from '../uploadJob.js';
 import { useFileDownload } from '../hooks/useFileDownload.js';
 import { useFileCopy } from '../hooks/useFileCopy.js';
 import { useToast } from '../overlays/Toast.js';
@@ -67,6 +67,23 @@ export interface FileBrowserProps {
   pickDisabled?: boolean;
   refreshKey?: number;
   overlayActive?: boolean;
+}
+
+export function PendingFileBanner({ file, onCancel, onUpload, canUpload, uploading }: {
+  file: File; onCancel: (() => void) | undefined;
+  onUpload?: () => void; canUpload?: boolean; uploading?: boolean;
+}) {
+  // Switching tabs can remount the directory while its transfer still owns the global Cancel button.
+  const busy = useUploadJob().active || uploading;
+  return <div className="browse-pending">
+    <span className="browse-pending-text">
+      {onUpload ? t('filebrowser.uploadPendingTo', { name: file.name }) : file.name}
+      {onUpload && !canUpload && <em className="browse-pending-hint">{t('filebrowser.enterSubdirFirst')}</em>}
+    </span>
+    {onUpload && <button type="button" className="browse-pending-btn" disabled={!canUpload || busy}
+      onClick={onUpload}>{t('filebrowser.upload')}</button>}
+    {onCancel && <button type="button" className="fontbtn" disabled={busy} onClick={onCancel}>{t('common.cancel')}</button>}
+  </div>;
 }
 
 const recordOf = (value: unknown): Record<string, unknown> | null => (
@@ -235,7 +252,7 @@ export default function FileBrowser({
   const pendingRef = useRef(pendingFile);
   pendingRef.current = pendingFile;
   const [menuFor, setMenuFor] = useState<{ name: string; type: DirectoryEntryType } | null>(null); // row awaiting its ⋯ menu
-  const [uploadIssue, setUploadIssue] = useState<{ message: string; retry: File[] } | null>(null);
+  const [uploadIssue, setUploadIssue] = useState<{ message: string; retry: File[]; shared: boolean } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirName, setMkdirName] = useState('');
@@ -430,7 +447,11 @@ export default function FileBrowser({
     setUploadIssue(null);
     const { allowed: list, rejected } = splitUploadable(files);
     if (!list.length) {
-      if (rejected.length) setErr(t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) }));
+      if (rejected.length) {
+        const message = t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) });
+        if (files === pendingFile) setUploadIssue({ message, retry: [], shared: true });
+        else setErr(message);
+      }
       return false;
     }
     if (!dir) return false;
@@ -475,8 +496,11 @@ export default function FileBrowser({
       finishUpload();
     }
     const success = completed === total && !rejected.length && !cancelled && !ac.signal.aborted;
-    if (listing === loadSequence.current) {
-      await load(dir.path, {});
+    // Consume a confirmed share immediately. Waiting for a listing refresh would let a
+    // remounted directory offer the same file again after the transfer lock was released.
+    const refresh = listing === loadSequence.current ? load(dir.path, {}) : null;
+    if (refresh && !(success && files === pendingFile)) {
+      await refresh;
       if (listing + 1 === loadSequence.current && !cancelled && !ac.signal.aborted) {
         const parts = failed.map(({ file, reason }) => t('common.nameWithReason', { name: file.name, reason }));
         if (rejected.length) parts.push(t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) }));
@@ -491,7 +515,7 @@ export default function FileBrowser({
         if (parts.length) setUploadIssue({
           message: parts.join(t('common.messageSeparator')),
           // Shared files retain their own upload entry. Never resubmit confirmed or unknown writes.
-          retry: files === pendingFile ? [] : failed.map(item => item.file),
+          shared: files === pendingFile, retry: files === pendingFile ? [] : failed.map(item => item.file),
         });
       }
     }
@@ -636,15 +660,11 @@ export default function FileBrowser({
           <button className="browse-newfolder-x" aria-label={t('common.cancel')} onClick={() => { setMkdirOpen(false); setMkdirName(''); }}>✕</button>
         </div>
       )}
-      {!pickMode && pendingFile && (
-        <div className="browse-pending">
-          <span className="browse-pending-text">
-            {t('filebrowser.uploadPendingTo', { name: pendingFile.name })}
-            {!canUpload && <em className="browse-pending-hint">{t('filebrowser.enterSubdirFirst')}</em>}
-          </span>
-          <button className="browse-pending-btn" disabled={!canUpload || uploading} onClick={uploadPending}>{t('filebrowser.upload')}</button>
-        </div>
-      )}
+      {!pickMode && pendingFile && <PendingFileBanner file={pendingFile} canUpload={canUpload} uploading={uploading}
+        onUpload={uploadPending} onCancel={onPendingConsumed && (() => {
+          if (uploadIssue?.shared) setUploadIssue(null);
+          onPendingConsumed();
+        })} />}
       {err && <div className="bind-error browse-err">{err}</div>}
       {uploadIssue && <div className="bind-error browse-err" role="alert">
         {uploadIssue.message}

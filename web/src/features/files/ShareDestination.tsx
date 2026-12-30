@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clearShareFlag, takeShare, type SharedItem } from '../../shareIntake.js';
 import { getIdeas, setIdeas } from '../../storage.js';
 import { newIdea } from '../../ideas.js';
@@ -11,13 +11,14 @@ import { t } from '../../i18n';
 import type { useWindowIdeas } from '../ideas/useWindowIdeas.js';
 import type { useWorkspaceRefs } from '../../app/useWorkspaceRefs.js';
 import type { CurrentWorkspace } from '../../workspace/types.js';
+import type { useWorkspaceFiles } from './useWorkspaceFiles.js';
 
 interface Props {
   current: CurrentWorkspace | null;
   handles: ReturnType<typeof useWorkspaceRefs>;
   ideas: ReturnType<typeof useWindowIdeas>;
   openDrawer(): void;
-  directory(file: File): boolean;
+  directory: ReturnType<typeof useWorkspaceFiles>['shareToDirectory'];
   onAuthFail(): void;
 }
 
@@ -54,6 +55,12 @@ export function ShareDestination(props: Props) {
     });
     return () => { active.current = false; queue?.setConsumer(() => {}); };
   }, [toast]);
+  // Files owns the current item (including Back) until upload succeeds or the user skips it.
+  if (props.directory.pending) {
+    return props.directory.resume ? <OverlayPortal>
+      <button type="button" className="share-resume" onClick={props.directory.resume}>{t('share.destination')}</button>
+    </OverlayPortal> : null;
+  }
   const item = items[0];
   if (!item) return null;
   return <ShareChoice key={item.id} {...props} item={item.item} count={items.length}
@@ -76,7 +83,11 @@ function ShareChoice({item,count,next,ideas,current,handles,openDrawer,directory
   useEffect(() => { owner.current = target; return () => { owner.current = null; }; }, [target]);
   const flight = useRef(false);
   const close = () => { if (!flight.current) next(); };
-  useBackButton(!choosing,close,false,() => flight.current);
+  // A full-screen file sheet covers both this dialog and the work drawer. Retire its
+  // history before the visible choice takes Back, including shares received mid-upload.
+  const minimize = !choosing && directory.minimize;
+  useLayoutEffect(() => { if (minimize) minimize(); }, [minimize]);
+  useBackButton(!choosing && !minimize,close,false,() => flight.current);
   const editorIdentity = () => handles.agentComposerRef.current?.insert ?? handles.dockRef.current?.insertOwner;
   const uploadOwner = useRef<object | undefined>(undefined);
   const saveAsIdea = useRef(false);
@@ -116,6 +127,7 @@ function ShareChoice({item,count,next,ideas,current,handles,openDrawer,directory
     try { await uploadFiles([item.file], () => owner.current === target); }
     finally { flight.current = false; setBusy(false); }
   };
+  if (minimize) return null;
   const title = t('share.destination') + (count > 1 ? ' · ' + count : '');
   return <OverlayPortal>
     {choosing ? <button type="button" className="share-resume" onClick={() => setChoosing(false)}>{title}</button>
@@ -134,10 +146,8 @@ function ShareChoice({item,count,next,ideas,current,handles,openDrawer,directory
           <button type="button" disabled={busy} onClick={() => { setChoosing(true); openDrawer(); }}>{t('share.choose')}</button>
           <button type="button" disabled={!ideaWin || busy} onClick={() => void choose(true)}>
             {'file' in item ? t('share.fileIdea') : t('share.idea')}</button>
-          {'file' in item && <button type="button" disabled={busy} onClick={() => {
-            if (directory(item.file)) next();
-            else toast.warning(t('upload.busy'));
-          }}>{t('share.directory')}</button>}
+          {'file' in item && <button type="button" disabled={busy}
+            onClick={() => directory.open(item.file, next)}>{t('share.directory')}</button>}
           <button type="button" disabled={busy} autoFocus onClick={close}>{t('common.cancel')}</button>
         </div>
       </div>}

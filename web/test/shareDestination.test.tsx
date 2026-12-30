@@ -22,7 +22,7 @@ function setup() {
     current:{session:{name:'test',id:'1'},window:{name:'work',id:'@1'},panes:[{id:'%1'}],paneId:'%1'},
     handles:{agentComposerRef:{current:{insert}},dockRef:{current:null}},
     ideas:{ideaSession:'test',ideaWin:'work',setIdeaCount:vi.fn(),setIdeaOpen:close},
-    directory:vi.fn(),openDrawer:vi.fn(),onAuthFail:vi.fn(),
+    directory:{pending:false,minimize:null,resume:null,open:vi.fn()},openDrawer:vi.fn(),onAuthFail:vi.fn(),
   };
   render(<ShareDestination {...(props as unknown as ComponentProps<typeof ShareDestination>)} />);
   return {props,close,insert};

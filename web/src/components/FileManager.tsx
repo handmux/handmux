@@ -3,7 +3,7 @@ import { useOpeningPane, useToolWide } from '../layout/toolWorkspace.js';
 import { fetchDir, fetchPaneCwd } from '../api.js';
 import { getBrowseDir, setBrowseDir } from '../storage.js';
 import HomeView from './HomeView.jsx';
-import FileBrowser, { type DirectoryListing } from './FileBrowser.jsx';
+import FileBrowser, { type DirectoryListing, PendingFileBanner } from './FileBrowser.jsx';
 import { FileTree } from './FileTree.js';
 import { toolLabel } from './desktopToolLabels.js';
 import DocView from './DocView.jsx';
@@ -288,7 +288,7 @@ export default function FileManager({
 
   // A file shared in (Web Share Target) needs the directory browser to pick its destination — force
   // the 目录 segment so the upload banner is visible the moment the sheet opens.
-  useEffect(() => { if (pendingShare) setHomeMode('browse'); }, [pendingShare]);
+  useEffect(() => { if (open && pendingShare) setHomeMode('browse'); }, [open, pendingShare]);
 
   // Every time the sheet (re)opens, force a fresh directory listing + recents — the views stay mounted
   // while minimized, so a reopen must re-fetch even if the remembered dir is unchanged.
@@ -462,10 +462,13 @@ export default function FileManager({
             {homeMode === 'recent'
               ? <HomeView onOpenDoc={onOpenDoc} refreshKey={refreshKey} />
               : projectDirectory && !projectDirectory.path
-              ? <div className="doc-loading" role={onRetryProjectDirectory ? 'alert' : 'status'}>
-                  <span>{projectDirectory.message ?? tr('common.loading')}</span>
-                  {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
-                </div>
+              ? <>
+                  {pendingShare && <PendingFileBanner file={pendingShare} onCancel={onPendingConsumed} />}
+                  <div className="doc-loading" role={onRetryProjectDirectory ? 'alert' : 'status'}>
+                    <span>{projectDirectory.message ?? tr('common.loading')}</span>
+                    {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
+                  </div>
+                </>
               : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
                   {...(showTree ? {onListing} : {})}
                   projectRoot={projectDirectory?.path ?? null}
