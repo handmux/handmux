@@ -89,6 +89,7 @@ describe('REST API', () => {
     const readSocket = vi.fn();
     const view = {
       ...baseCommands,
+      epoch: '1:100',
       listWindows: async () => [{ id: '@1', name: 'a', panes: 1 }, { id: '@2', name: 'b', panes: 1 }],
       listPanes: async () => [{ id: '%1', command: 'node', tty: 'private' }],
       listAllPanes: vi.fn(async () => [{ windowId: '@2', id: '%2', command: 'zsh', tty: 'private' }]),
@@ -102,6 +103,7 @@ describe('REST API', () => {
     await request(app).get(url).expect(401);
     const { body } = await auth(request(app).get(url)).expect(200);
     expect(body).toEqual({
+      epoch: view.epoch,
       panes: [{ id: '%1', command: 'node', agent: 'pi' }],
       windows: [{ id: '@1', name: 'a', panes: 1 }, { id: '@2', name: 'b', panes: 1, paneList: [{ id: '%2', command: 'zsh' }] }],
     });
@@ -110,6 +112,7 @@ describe('REST API', () => {
     expect(agentRuntime.identifyPanes).toHaveBeenCalledWith([expect.objectContaining({ paneId: '%1', tty: 'private' })]);
     view.listSessions = async () => [{ id: '$0', name: 'role', projectOwned: true }];
     const project = await auth(request(app).get(url + '&fresh=1&identity=0')).expect(200);
+    expect(project.body.epoch).toBe(view.epoch);
     expect(project.body.windows).toEqual(await view.listWindows());
     expect(project.body.panes).toEqual([{ id: '%1', command: 'node', agentIdentityPending: true }]);
     expect(view.listAllPanes).toHaveBeenCalledOnce();

@@ -24,6 +24,7 @@ export interface WorkspacePane extends PaneLayoutSource {
 }
 
 export interface HostSession extends TerminalSessionIdentity {
+  epoch?: string;
   projectOwned?: boolean;
   id: string;
   name: string;

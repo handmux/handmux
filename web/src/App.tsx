@@ -137,7 +137,7 @@ function AppContent() {
   useTerminalOpening({ projects, workspace, surface, sessionLoader, discoveryState, authentication });
   const projectNavigation = useProjectNavigation({ projectEntry, projects, workspace, navigation, surface, projectOpening, access });
   const restoration = useRestorePerspective({ workspace, navigation, projects, projectEntry, boundSessions, sessionLoader });
-  const topologyRecovery = useTopologyRecovery({ paneRequests, authentication, workspace, discoveryState, projects, sessionLoader });
+  const topologyRecovery = useTopologyRecovery({ paneRequests, authentication, workspace, discoveryState, projects, sessionLoader, management });
   const workspaceRecoveryDialog = useWorkspaceRecoveryDialog({ access, authentication, boundSessions });
   const bindings = useBindings({ workspace, sessionLoader, boundSessions, navigation, layout, settings,
     workspaceRecoveryDialog, authentication, sessionSelection, forms, projects, surface,

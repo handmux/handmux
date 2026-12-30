@@ -61,3 +61,15 @@ it('only signals an empty Rex session for a fresh, matching roster entry',async(
     expect(onEmptyRexSession).toHaveBeenCalledTimes(rows.length);
   }
 });
+
+it('keeps the verified tmux epoch for a private project target', async () => {
+  const {result}=renderHook(()=>useSessionLoader({
+    workspace:{windowSwitchRef:{current:0},sessionSelectionRef:{current:1},currentRef:{current:null},
+      setControlsRevision:vi.fn(),setCurrent:vi.fn()},paneRequests:{prefetchedPanesRef:{current:new WeakSet()}},
+  }));
+  const session = {...source, epoch:'123:456', projectOwned:true};
+  const prepared = await result.current.prepareSession(source,{window:win.id,pane:'%4'},{
+    privateTarget:true, freshTopology:{sessionId:source.id,navigationEpoch:1,rows:[{session,windows:[win]}]},
+  });
+  expect(prepared?.workspace.session).toMatchObject(session);
+});

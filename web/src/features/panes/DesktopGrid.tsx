@@ -19,7 +19,7 @@ import type {useManagementState} from '../terminal/useManagementState.js';
 import type {useTopologyUpdates} from '../../workspace/useTopologyUpdates.js';
 import type {useWindowSelection} from '../session/useWindowSelection.js';
 import type {WorkspaceLens} from '../../components/LensSwitch.js';
-import {terminalPaneLabel, terminalPaneTypeLabel, terminalSessionCapabilities} from '../../terminalSessions.js';
+import {terminalPaneLabel, terminalPaneTypeLabel, terminalSessionCapabilities, terminalWindowScope} from '../../terminalSessions.js';
 import {t} from '../../i18n';
 import {desktopGeometry, type Cell} from './desktopGeometry.js';
 import {PaneDivider} from './PaneDivider.js';
@@ -43,7 +43,7 @@ export type DesktopContext = Omit<Shared, 'conversationTarget'|'conversationComm
 // Retain a visible draft and mounted cells when a split closes, until leaving this window.
 export function useDesktopGridMode(current:CurrentWorkspace|null, enabled:boolean) {
   const last = useRef<string|null>(null);
-  const scope = enabled && current && current.panes.length ? JSON.stringify([current.session.id,current.window.id]) : null;
+  const scope = enabled && current && current.panes.length ? terminalWindowScope(current.session,current.window.id) : null;
   const tiled = !!scope && ((current?.panes.length ?? 0) > 1 || last.current === scope);
   useLayoutEffect(() => { last.current = tiled ? scope : null; }, [scope,tiled]);
   return tiled;

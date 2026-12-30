@@ -1,4 +1,5 @@
 import { getRecent } from '../../storage.js';
+import { isRexWindowAddress, terminalWindowScope } from '../../terminalSessions.js';
 import BottomDock, {type BottomDockProps} from '../../components/BottomDock.jsx';
 import { DesktopDraft } from '../panes/DesktopDraft.js';
 import type { ShortcutItem } from '../../shortcutMerge.js';
@@ -85,7 +86,12 @@ export function TerminalDock({ projects, surface, handles, keys, authentication,
     onReturnToTerminal: () => { focusTerminal(); },
   };
   if (!desktopInput) return <BottomDock ref={dockRef} {...dock} />;
-  const scope = JSON.stringify([displayWorkspace?.session.id,dockWindowId]);
+  const session = displayWorkspace?.session;
+  const scope = terminalWindowScope(session, dockWindowId);
+  if (!isRexWindowAddress(dockWindowId)) {
+    dock.draftTarget = session?.epoch && dockWindowId
+      ? { epoch: session.epoch, session: session.id, window: dockWindowId } : null;
+  }
   return <DesktopDraft {...dock} key={JSON.stringify([scope,dockPaneId])} scope={scope} dockRef={dockRef}
     onSent={(text,submitted) => onCommandSent(text,submitted,dockPaneId)}/>;
 }

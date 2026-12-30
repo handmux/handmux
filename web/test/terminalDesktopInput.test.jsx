@@ -2217,6 +2217,13 @@ describe('desktop terminal input', () => {
     expect(term.helper.closest('.terminal').classList.contains('desktop-input')).toBe(true);
   });
 
+  it('asks the user to reselect a changed tmux window after a rejected draft', () => {
+    const ref = React.createRef();
+    const view = render(<Terminal ref={ref} pane="%1" desktop />);
+    act(() => ref.current.inputFailed({ status:409, code:'TMUX_TOPOLOGY_CHANGED' }));
+    expect(view.container.querySelector('.term-banner--err[role="status"]')?.textContent).toContain('重新选择窗口');
+  });
+
   it('asks the user to check the split before retrying timed-out terminal input', () => {
     const ref = React.createRef();
     const view = render(<Terminal ref={ref} pane="%1" desktop />);

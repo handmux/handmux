@@ -697,6 +697,7 @@ describe('Drawer (bound sessions)', () => {
       else fireEvent.keyDown(row,{key:'Enter'});
     });
     const selection = onSelectSession.mock.calls[0][0];
+    expect(selection.paneId).toBeUndefined();
     expect(selection.panes).toEqual(panes);
     expect(selection.panes).not.toBe(panes);
     expect(Object.isFrozen(selection.panes)).toBe(false);
@@ -824,7 +825,7 @@ describe('Drawer (bound sessions)', () => {
     expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ paneId: '%1' }));
   });
 
-  it('selects the active pane on a Window row instead of an Inbox pane', async () => {
+  it('keeps the active pane as a hint when selecting a Window row', async () => {
     const onSelectSession = vi.fn();
     persistentTopology([
       { session: { id: '$1', name: 'main' }, windows: [{ id: '@1', name: 'main', panes: 2, activePaneId: '%1',paneList:[{id:'%1',command:'zsh',agent:null,active:true},{id:'%2',command:'sh',agent:null}] }] },
@@ -836,8 +837,9 @@ describe('Drawer (bound sessions)', () => {
       container.querySelector('[data-window-id="@1"]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({
-      window: expect.objectContaining({ id: '@1' }), paneId: '%1',
+      window: expect.objectContaining({ id: '@1', activePaneId: '%1' }),
     }));
+    expect(onSelectSession.mock.calls[0][0].paneId).toBeUndefined();
   });
 
   it('clicking a name toggles its Window list', async () => {
@@ -898,7 +900,7 @@ describe('Drawer (bound sessions)', () => {
     expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({
       window: expect.objectContaining({id:'@3', name:'split replaced'}),
       windows: [expect.objectContaining({id:'@1'}), expect.objectContaining({id:'@3'})],
-      paneId:'%99', panes:[expect.objectContaining({id:'%99'})],
+      panes:[expect.objectContaining({id:'%99'})],
     }));
     // Non-current rows resume normal background pane confirmation on switching away.
     getPanes.mockImplementation(async id => shellWindow(id,'',id === '@3' ? '%99' : undefined).paneList);
@@ -1467,7 +1469,7 @@ describe('Unified navigation', () => {
     expect(onManageWindow).toHaveBeenCalledWith('main',single,{id:'$1',name:'main'},[single]);
     expect(onSelectSession).not.toHaveBeenCalled();
     await act(async()=>row.click());
-    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({window:single,paneId:'%1'}));
+    expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({window:single}));
   });
 });
 

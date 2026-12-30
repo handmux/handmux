@@ -2,7 +2,7 @@ import { isTerminalLauncher } from '../../server/src/terminalLauncher.js';
 import { startupFields, type Startup } from './agentHistory.js';
 import type { NormalizedPaneLayout } from './paneLayout.js';
 import { isPaneGridRestore, isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
-import type { PaneGridResize, PaneGridRestore, PaneSplitRatio, PaneSplitRatios, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneGridResize, PaneGridRestore, PaneSplitRatio, PaneSplitRatios, PaneSplitSizeOwner, TmuxDraftTarget } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding, isRexWindowAddress } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
@@ -434,7 +434,7 @@ export const getWindowsForSessions = async (sessions: string[]): Promise<Record<
     !!row && typeof row === 'object' && typeof row.session === 'string' && Array.isArray(row.windows)
   )).map((row) => [row.session, parseWindows(row.windows)]));
 };
-type PaneRead = TmuxPane[] | { panes: TmuxPane[]; windows: TmuxWindow[] };
+type PaneRead = TmuxPane[] | { panes: TmuxPane[]; windows: TmuxWindow[]; epoch?: string };
 const panesInFlight = new Map<string, Promise<PaneRead>>();
 export interface PaneRequestOptions { fresh?: boolean; identity?: boolean; onReadStart?: () => void }
 export function getPanes(window: string, options: PaneRequestOptions & { includeWindows: string }): Promise<PaneRead>;
@@ -461,7 +461,7 @@ export function getPanes(window: string, options: PaneRequestOptions & { include
       const windows = parseWindows(result.windows);
       if (panes.length !== result.panes.length || windows.length !== result.windows.length ||
           !windows.some(row => row.id === window)) throw new Error('Incomplete terminal layout');
-      return { panes, windows };
+      return { panes, windows, ...(typeof result.epoch === 'string' ? { epoch: result.epoch } : {}) };
     })
     .finally(() => {
       if (panesInFlight.get(key) === request) panesInFlight.delete(key);
@@ -480,8 +480,8 @@ export const getHistory = (
     { timeoutMs: 8_000, ...(signal ? { signal } : {}) },
   )
 );
-export const sendText = (pane: string, text: string, enter = true): Promise<unknown> =>
-  req('/api/send', { method: 'POST', body: JSON.stringify({ pane, text, enter }) });
+export const sendText = (pane: string, text: string, enter = true, expected?: TmuxDraftTarget): Promise<unknown> =>
+  req('/api/send', { method: 'POST', body: JSON.stringify({ pane, text, enter, expected }) });
 export const sendKeys = (pane: string, keys: unknown): Promise<unknown> =>
   req('/api/keys', { method: 'POST', body: JSON.stringify({ pane, keys }) });
 export const sendInput = (pane: string, hex: string): Promise<unknown> =>

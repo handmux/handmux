@@ -2,10 +2,11 @@ import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js
 import { createTmuxPaneSnapshot } from './paneSnapshot.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
-import { parseTmuxRows, tmuxFormat, tmuxLiteral } from './format.js';
+import { isTmuxServerAbsent, parseTmuxRows, tmuxFormat, tmuxLiteral } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { isValidSessionName, sgrMouseReport } from '../terminalBackendProtocol.js';
+import type { TmuxDraftTarget } from '../terminalBackendProtocol.js';
 import { submitStartupCommand } from '../terminalStartup.js';
 
 export interface TmuxSession { id: string; name: string; epoch?: string; logicalId?: string | null; projectOwned?: boolean }
@@ -338,9 +339,37 @@ export async function openPaneOutputCapture(paneId: string): Promise<TmuxPaneOut
   }
 }
 
+export class TmuxDraftTargetChanged extends Error {}
+
+export function isTmuxDraftTarget(value: unknown): value is TmuxDraftTarget {
+  return !!value && typeof value === 'object'
+    && 'session' in value && isSessionId(value.session) && 'window' in value && isWindowId(value.window)
+    && 'epoch' in value && typeof value.epoch === 'string' && /^\d+:\d+$/.test(value.epoch);
+}
+
+// Resolve the full address for linked windows, then check what tmux actually
+// resolved (a missing target may fall back to the active pane). Each mutation
+// has its own guard, including after loading stdin and after the submit gap.
+async function writeDraft(pane: string, expected: TmuxDraftTarget, args: string[], input = '') {
+  if (!isPaneId(pane) || !isTmuxDraftTarget(expected)) throw new TmuxDraftTargetChanged();
+  const target = `${expected.session}:${expected.window}.${pane}`;
+  const guard = `#{==:#{pid}:#{start_time} #{session_id}:#{window_id}.#{pane_id} #{pane_dead},${expected.epoch} ${target} 0}`;
+  try {
+    const result = await runTmuxWithInput(['if-shell', '-F', '-t', target, guard,
+      tmuxCommand(args), 'display-message -p stale'], input);
+    if (result.trim()) throw new TmuxDraftTargetChanged();
+  } catch (error) {
+    if (error instanceof Error && (isTmuxServerAbsent(error.message)
+      || /can't find (session|window|pane):/.test(error.message))) throw new TmuxDraftTargetChanged();
+    throw error;
+  }
+}
+
 // Exit tmux copy/scroll mode if the pane is currently in it. Called before any user input so
 // text and keys reach the shell instead of being swallowed by tmux's mode key-bindings.
-export async function exitCopyModeIfActive(paneId: string): Promise<void> {
+export async function exitCopyModeIfActive(paneId: string, expected?: TmuxDraftTarget): Promise<void> {
+  if (expected) return writeDraft(paneId, expected, ['if-shell', '-F', '-t', paneId, '#{pane_in_mode}',
+    `send-keys -t ${paneId} -X cancel`]);
   const out = await runTmux(['display-message', '-p', '-t', paneId, '#{pane_in_mode}']);
   if (out.trim() === '1') await runTmux(['send-keys', '-t', paneId, 'Escape']);
 }
@@ -352,17 +381,21 @@ const nextInputBufferName = (): string => {
   return `handmux-input-${process.pid}-${inputBufferSerial}`;
 };
 
-export async function sendText(paneId: string, text: string,beforeWrite?:()=>Promise<void>): Promise<void> {
+export async function sendText(paneId: string, text: string, beforeWrite?: () => Promise<void>, expected?: TmuxDraftTarget): Promise<void> {
   if (!text) return;
   const buffer = nextInputBufferName();
   try {
-    await runTmuxWithInput(['load-buffer', '-b', buffer, '-'], text);
+    const load = ['load-buffer', '-b', buffer, '-'];
+    if (expected) await writeDraft(paneId, expected, load, text);
+    else await runTmuxWithInput(load, text);
     // `-p` asks tmux to wrap the payload in bracketed-paste markers when the target application has
     // enabled that terminal mode. The explicit end marker lets TUIs distinguish the pasted body from a
     // following Enter without guessing from byte timing; shells/apps without the mode still receive the
     // same literal text. A per-call named buffer prevents concurrent panes from overwriting each other.
     await beforeWrite?.();
-    await runTmux(['paste-buffer', '-p', '-d', '-b', buffer, '-t', paneId]);
+    const paste = ['paste-buffer', '-p', '-d', '-b', buffer, '-t', paneId];
+    if (expected) await writeDraft(paneId, expected, paste);
+    else await runTmux(paste);
   } catch (error) {
     // `-d` removes the buffer on success. If the target disappeared first, avoid retaining the payload in
     // tmux's global buffer list; cleanup failure must not hide the original send error.
@@ -395,8 +428,10 @@ export async function sendHexInput(paneId: string, hex: string): Promise<void> {
   }
 }
 
-export async function sendEnter(paneId: string): Promise<void> {
-  await runTmux(['send-keys', '-t', paneId, 'Enter']);
+export async function sendEnter(paneId: string, expected?: TmuxDraftTarget): Promise<void> {
+  const args = ['send-keys', '-t', paneId, 'Enter'];
+  if (expected) await writeDraft(paneId, expected, args);
+  else await runTmux(args);
 }
 
 export async function sendKey(paneId: string, key: string): Promise<void> {

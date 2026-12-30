@@ -16,7 +16,7 @@ import type { HostSession, HostWindow, WorkspaceWindow } from '../../workspace/t
 import type { ManagementContext, ManagementNavigation } from './useManagementState.js';
 
 export function useWindowManagement({
-  management: { manageWindow, setManageWindow }, current, currentRef, sessionSelectionRef, windowSwitchRef,
+  management: { manageWindow, setManageWindow, transferringWindowRef }, current, currentRef, sessionSelectionRef, windowSwitchRef,
   perspectiveRef, setCurrent, setDrawerWindowOrderVersion, handledAuth, forgetDeletedSession, openSession, pendingWindowPaneRef,
 }: ManagementContext & ManagementNavigation & Pick<ReturnType<typeof useSessionLoader>, 'openSession'>
   & Pick<ReturnType<typeof usePaneRequests>, 'pendingWindowPaneRef'>
@@ -200,6 +200,7 @@ export function useWindowManagement({
     const initial = currentRef.current;
     const follow = initial?.session.id === source.id && initial.window.id === win.id
       && perspectiveRef.current === 'session';
+    if (follow) transferringWindowRef.current = win.id;
     try {
       const result = await executeTransfer(source, target, win, before, last);
       const { destination, remaining, window } = result;
@@ -245,11 +246,12 @@ export function useWindowManagement({
       }
       return false;
     } finally {
+      transferringWindowRef.current = null;
       reordering.current = false;
       setDrawerWindowOrderVersion(version => version + 1);
     }
   }, [sessionSelectionRef, windowSwitchRef, perspectiveRef, currentRef, pendingWindowPaneRef, openSession, setCurrent,
-    forgetDeletedSession, toast, handledAuth, setDrawerWindowOrderVersion]);
+    forgetDeletedSession, toast, handledAuth, setDrawerWindowOrderVersion, transferringWindowRef]);
 
   const reorderDrawerWindow = useCallback(async (session: HostSession, order: string[], id: string, destination: number) => {
     if (reordering.current) return;

@@ -1,6 +1,6 @@
 import { t } from '../../i18n';
 import type { useNavigation } from '../../workspace/useNavigation.js';
-import { hostWindow, pickSelectionPane, getSelectionPanes, selectionNavigationPanes } from '../../workspace/navigation.js';
+import { hostWindow, getSelectionPanes, selectionNavigationPanes } from '../../workspace/navigation.js';
 import { useCallback } from 'react';
 import { getLastPane, remember } from '../../storage.js';
 import type { HostPane, WorkspaceWindow } from '../../workspace/types.js';
@@ -53,21 +53,20 @@ export function useWindowSelection({ navigation: { reportNavigationError }, work
       || structuralPanes?.[0]?.id
       || rememberedPaneId
       || '';
-    const selectionRequest = getSelectionPanes(window.id, rememberedPaneId, initialPaneId);
+    const selectionRequest = getSelectionPanes(currentSession.session, window, rememberedPaneId, initialPaneId);
     const paneRequest = selectionRequest.then(result => result.panes);
     paneRequestsRef.current.set(window.id, paneRequest);
     pendingWindowPaneRef.current = { windowId: window.id, initialPaneId, rememberedPaneId, request: paneRequest };
     try {
       const panes = await paneRequest;
-      const { structural } = await selectionRequest;
+      const { structural, paneId } = await selectionRequest;
       if (switchEpoch !== windowSwitchRef.current) return null;
       // An empty response means the target no longer has a usable pane. Keep the previous complete
       // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
-      if (!panes.length) {
+      if (!paneId) {
         reportNavigationError(null, t('app.workspaceTargetUnavailable'));
         return null;
       }
-      const paneId = pickSelectionPane(panes, rememberedPaneId);
       if (pendingWindowPaneRef.current?.windowId === window.id
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
       // If the topology poll starts after this request settles, let it consume the same result instead
@@ -102,7 +101,7 @@ export function useWindowSelection({ navigation: { reportNavigationError }, work
     }
   }, [reportNavigationError, invalidateProjectTarget]);
 
-  const selectPane = useCallback((paneId: string) => {
+  const selectPane = useCallback((paneId: string, panes: readonly HostPane[] | undefined = currentRef.current?.panes) => {
     // Selecting a pane is also a navigation decision. Cancel an older in-flight Window switch so its
     // response cannot overwrite this user's explicit pane choice.
     const bindingOwner=bindingRetryOwnerRef.current;
@@ -110,14 +109,20 @@ export function useWindowSelection({ navigation: { reportNavigationError }, work
     navigationRetryRef.current=null;setNavigationError(null);
     ++windowSwitchRef.current;invalidateProjectTarget();
     pendingWindowPaneRef.current = null;
+    // A delayed map tap can outlive the pane. Split/close supply the list just read back,
+    // since their refresh and selection are batched into a single render.
+    if (!panes?.some(pane => pane.id === paneId)) {
+      reportNavigationError(null, t('app.workspaceTargetUnavailable'));
+      return;
+    }
     if (currentRef.current?.paneId !== paneId) setControlsRevision((revision) => revision + 1);
     setCurrent((c) => {
-      if (!c || (c.session.backend === 'rex' && !c.panes.some(pane => pane.id === paneId))) return c;
+      if (!c || !c.panes.some(pane => pane.id === paneId)) return c;
       if(!c.session.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId:c.session.id, sessionName:c.session.name, windowId: c.window.id, paneId });
       return { ...c, paneId, navigationIdentityFromStructure: c.paneId === paneId && !!c.navigationIdentityFromStructure };
     });
-  }, [invalidateProjectTarget]);
+  }, [invalidateProjectTarget, reportNavigationError]);
 
   return {
     selectWindow, selectPane,

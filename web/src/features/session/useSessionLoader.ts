@@ -1,4 +1,4 @@
-import { hostWindow, pickId } from '../../workspace/navigation.js';
+import { hostWindow, pickSelectionPane, readSelectionPanes } from '../../workspace/navigation.js';
 import { useCallback } from 'react';
 import { getLastWindow, getLastPane, remember } from '../../storage.js';
 import { getSessionTopology, getPanes, getWindows } from '../../api.js';
@@ -31,9 +31,8 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
   const { windowSwitchRef, sessionSelectionRef, currentRef, setControlsRevision, setCurrent } = workspace;
   const { prefetchedPanesRef } = paneRequests;
 
-  // Open a session: load its windows (prefer remembered → active → first), then that window's
-  // panes (prefer remembered → active → first). Writes the session name into the URL hash so
-  // the location deep-links back here. Returns false if the session has no windows/panes.
+  // Explicit destinations must match the fresh outline. Only ordinary opens may fall back
+  // from a remembered window or pane, and a new binding deliberately starts at the first.
   const prepareSession = useCallback(async (
     session: HostSession,
     target: WorkspaceTarget | null = null,
@@ -55,7 +54,7 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
       row = topology.find(candidate => candidate.session.id === session.id && candidate.session.name === session.name);
     }
     if (!privateTarget && row?.session.projectOwned) return null;
-    if (!privateTarget && row) session = row.session;
+    if (row) session = row.session;
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     if (row?.session.backend === 'rex' && !windows.length && onEmptyRexSession) {
@@ -65,24 +64,26 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
       if (!isCancelled() && switchEpoch === windowSwitchRef.current && !verified.length) onEmptyRexSession();
       return null;
     }
-    if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return null;
+    if (!windows.length || (privateTarget && (!target?.window || !target.pane))) return null;
     const selectableWindows = session.backend === 'rex' ? windows.filter(window => window.panes > 0) : windows;
     const rememberedWindowId = selection === 'first' ? null : getLastWindow(session.id);
-    const selectedWindow = (target?.window && windows.find(window => window.id === target.window))
-      || selectableWindows.find(window => window.id === rememberedWindowId) || selectableWindows[0];
+    const selectedWindow = target?.window != null
+      ? windows.find(window => window.id === target.window)
+      : selectableWindows.find(window => window.id === rememberedWindowId) ?? selectableWindows[0];
     if (!selectedWindow) return null;
     const structuralPanes = selectedWindow.paneList?.map(pane => ({ ...pane }));
     const structuralComplete = !!structuralPanes?.length
       && (!Number.isFinite(selectedWindow.panes) || structuralPanes.length >= selectedWindow.panes);
     let panes = structuralComplete ? structuralPanes! : [];
     if (!panes.length) {
-      panes = await getPanes(selectedWindow.id, { fresh: true });
+      panes = session.epoch || target?.window != null || target?.pane != null
+        ? await readSelectionPanes(session, selectedWindow.id)
+        : await getPanes(selectedWindow.id, { fresh: true });
       if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     }
-    if (!panes.length || (privateTarget && !panes.some(p => p.id === target?.pane))) return null;
-    const paneId = (target?.pane && panes.some((p) => p.id === target.pane))
-      ? target.pane
-      : selection === 'first' ? panes[0]!.id : pickId(panes, getLastPane(selectedWindow.id));
+    const paneId = selection === 'first' && target?.pane == null ? panes[0]?.id
+      : pickSelectionPane(panes, getLastPane(selectedWindow.id), target?.pane, selectedWindow.activePaneId);
+    if (!paneId) return null;
     const hydratedWindow = { ...selectedWindow, panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) };
     const hydratedWindows = windows.map((window) => window.id === hydratedWindow.id ? hydratedWindow : window);
     return {workspace:{ session: {...session,...(privateTarget?{projectOwned:true}:{})}, windows: hydratedWindows,
@@ -92,7 +93,8 @@ export function useSessionLoader({ workspace, paneRequests }: Inputs) {
     const {session,window,panes,paneId}=workspace;
     if(panes.every(pane=>Object.hasOwn(pane,'agent')))prefetchedPanesRef.current.add(panes);
     const previous = currentRef.current;
-    if (previous?.session.id !== session.id || previous.window.id !== window.id || previous.paneId !== paneId) {
+    if (previous?.session.id !== session.id || previous.session.epoch !== session.epoch
+      || previous.window.id !== window.id || previous.paneId !== paneId) {
       setControlsRevision(revision => revision + 1);
     }
     currentRef.current=workspace;setCurrent(workspace);

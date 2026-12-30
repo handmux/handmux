@@ -55,7 +55,7 @@ export function useOpenInboxRow({ inboxState, projectTargets, navigation, worksp
       if(opened && !row.terminalNotificationId)setSeen(markInboxSeen(row.pane,row.ts));
       return opened;
     }
-    const selectionEpoch = beginNavigation();
+    const selectionEpoch = beginNavigation(undefined, false, true);
     const request = projectTargetRequestRef.current;
     const isCurrent = () => selectionEpoch === sessionSelectionRef.current && request === projectTargetRequestRef.current;
     setInboxOpen(false);

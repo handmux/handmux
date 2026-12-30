@@ -42,6 +42,7 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     expect(listPanes).toHaveBeenCalledWith('@0');
     const panes = await display.listPanes('@0');
     expect((await backend.panes('@0')).panes).toEqual(panes);
+    expect(await backend.currentLayout('$0', '@0', false)).toMatchObject({ panes, epoch: rows[0]!.session.epoch });
     expect(panes).toHaveLength(2);
     expect(rows[0]?.windows[0]?.activePaneId).toEqual(panes.find(pane => pane.active)?.id);
     expect(rows[0]?.windows[0]?.paneList).toEqual(panes.map(({tty: _, ...pane}) => pane));

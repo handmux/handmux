@@ -1,4 +1,5 @@
-import { hostWindow, pickSelectionPane, getSelectionPanes, selectionNavigationPanes } from '../../workspace/navigation.js';
+import { hostWindow, getSelectionPanes, selectionNavigationPanes } from '../../workspace/navigation.js';
+import { sameOwner } from '../../components/desktopNavigationOrder.js';
 import { useCallback } from 'react';
 import { t } from '../../i18n';
 import { getLastPane, remember, getBoundSessions } from '../../storage.js';
@@ -28,7 +29,7 @@ interface Inputs {
   boundSessions: Pick<ReturnType<typeof useBoundSessions>, 'setDrawerRevealRevision' | 'setBindToast'>;
   layout: Pick<ReturnType<typeof useWorkspaceLayout>, 'setOpen'>;
   projectOpening: Pick<ReturnType<typeof useProjectOpening>, 'resumeProjectOpening'>;
-  sessionLoader: Pick<ReturnType<typeof useSessionLoader>, 'openSession'>;
+  sessionLoader: Pick<ReturnType<typeof useSessionLoader>, 'prepareSession' | 'publishSession'>;
 }
 
 export function useSessionSelection({ workspace, navigation, paneRequests, boundSessions, layout, projectOpening, sessionLoader }: Inputs) {
@@ -40,7 +41,7 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
   const { setDrawerRevealRevision, setBindToast } = boundSessions;
   const { setOpen: setDrawerOpen } = layout;
   const { resumeProjectOpening } = projectOpening;
-  const { openSession } = sessionLoader;
+  const { prepareSession, publishSession } = sessionLoader;
 
   // Drawer rows carry a session/window outline, but their paneList can be a transient topology gap.
   // Resolve the selected Window's fresh pane snapshot first, then publish Session + Window + panes in
@@ -61,7 +62,11 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
     if(requireBound)bindingRetryOwnerRef.current={name:session.name,retry,isOwner:()=>selectionEpoch===sessionSelectionRef.current};
     const windows = selection.windows.map(hostWindow);
     const selectedWindow = windows.find((candidate) => candidate.id === selection.window.id);
-    if (!selectedWindow || !windows.length) return false;
+    if (!selectedWindow) {
+      if (pendingDrawerSelectionRef.current === pending) pendingDrawerSelectionRef.current = null;
+      reportNavigationError(null, t('app.workspaceTargetUnavailable'));
+      return false;
+    }
     // Invalidate a slower name-only selection that may still be resolving getSessions. Its
     // openSession call observes this epoch and must not overwrite the row the user just chose.
     // A cached same-window tap is still a user navigation decision. Invalidate any older WindowBar
@@ -74,7 +79,7 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
       const switchEpoch = ++windowSwitchRef.current;
       const rememberedPaneId = getLastPane(selectedWindow.id);
       const preferredPaneId = selection.paneId || rememberedPaneId;
-      const selectionRequest = getSelectionPanes(selectedWindow.id, rememberedPaneId,
+      const selectionRequest = getSelectionPanes(session, selectedWindow, rememberedPaneId,
         preferredPaneId || selectedWindow.activePaneId || selectedWindow.paneList?.[0]?.id || '', selection.paneId);
       const paneRequest = selectionRequest.then(result => result.panes);
       paneRequestsRef.current.set(selectedWindow.id, paneRequest);
@@ -87,12 +92,10 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
       setSessionLoading(true);
       try {
         const panes = await paneRequest;
-        const { structural } = await selectionRequest;
+        const { structural, paneId } = await selectionRequest;
         if (switchEpoch !== windowSwitchRef.current || selectionEpoch !== sessionSelectionRef.current || !selectable()) return false;
-        // An empty response means the target no longer has a usable pane. Keep the previous complete
-        // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
-        if (!panes.length) {
-          if (fromProject) reportNavigationError(null, t('app.workspaceSessionGone'));
+        if (!paneId) {
+          reportNavigationError(null, t('app.workspaceTargetUnavailable'));
           return false;
         }
         if (fromProject) {
@@ -100,7 +103,6 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
           setNavigationRevision(selectionEpoch);
           if (requireBound) setDrawerOpen(false);
         }
-        const paneId = pickSelectionPane(panes, rememberedPaneId, selection.paneId);
         // The request is authoritative for the next topology poll, so consume it instead of issuing a
         // duplicate lookup after the current Window id changes.
         prefetchedPanesRef.current.add(panes);
@@ -113,7 +115,7 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
           if (selectionEpoch !== sessionSelectionRef.current || switchEpoch !== windowSwitchRef.current || !selectable()) {
             return current;
           }
-          const outline = current?.session.id === session.id
+          const outline = current && sameOwner(current.session, session)
             ? current.windows.find(item => item.id === selectedWindow.id)?.paneList : undefined;
           const cached = selection.panes ?? selectedWindow.paneList;
           // App's explicit identity/pending wins; a structural outline can borrow the Drawer's
@@ -142,24 +144,11 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
     };
 
     const existing = currentRef.current;
-    if (!fromProject && existing?.session.id === session.id
+    // Re-tapping the visible window is a no-op. An explicit pane still needs fresh verification
+    // before an Inbox event can be marked read, even if the pane is in the cached outline.
+    if (!fromProject && selection.paneId == null && existing && sameOwner(existing.session, session)
       && existing.window.id === selectedWindow.id
       && existing.panes.length > 0) {
-      // Re-tapping the visible Window is a no-op, unless an Inbox deep-link names another pane in
-      // that same window. A stale deep-link is resolved below without clearing the current snapshot.
-      const requestedPane = selection.paneId || '';
-      if (requestedPane && requestedPane !== existing.paneId) {
-        if (existing.panes.some((pane) => pane.id === requestedPane)) {
-          setControlsRevision((revision) => revision + 1);
-          setCurrent((current) => (current && current.session.id === session.id && current.window.id === selectedWindow.id
-            ? { ...current, paneId: requestedPane, navigationIdentityFromStructure: false } : current));
-          remember({ sessionId: session.id, sessionName:session.name, windowId: selectedWindow.id, paneId: requestedPane });
-        } else {
-          // Fall through to one fresh lookup. Do not publish the requested id with an empty pane list:
-          // that intermediate state is what caused the WindowBar to render twice.
-          return await loadAndCommit();
-        }
-      }
       if(pendingDrawerSelectionRef.current===pending)pendingDrawerSelectionRef.current=null;
       setSessionLoading(false);
       return true;
@@ -171,7 +160,8 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
   // Explicit targets may name unbound sessions. Resolve the live target without changing device bindings.
   const selectSession = useCallback(async (name: string, windowId?: string, paneId?:string, selection?: 'first'): Promise<boolean> => {
     if(selection === 'first' && !getBoundSessions().includes(name))return false;
-    const epoch=beginNavigation();
+    const fromProject = perspectiveRef.current === 'project';
+    const epoch=beginNavigation(undefined, false, fromProject);
     let windowEpoch=windowSwitchRef.current;
     const binding = selection === 'first' ? {name,epoch} : null;
     if(binding)pendingDrawerSelectionRef.current=binding;
@@ -202,13 +192,19 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
         reportNavigationError(null,t('app.workspaceSessionGone'));
         return false;
       }
-      activatePerspective('session');
-      const opening=openSession(session,{window:windowId??null,pane:paneId??null},{isCancelled:cancelled,...(selection?{selection}:{})});
+      const opening=prepareSession(session,{window:windowId??null,pane:paneId??null},{isCancelled:cancelled,...(selection?{selection}:{})});
       // prepareSession synchronously claims its own switch revision before its first await.
       windowEpoch=windowSwitchRef.current;
-      const opened=await opening;
+      const prepared=await opening;
       if(cancelled())return false;
-      if(!opened) return failed(null);
+      if (!prepared) {
+        if (windowId == null && paneId == null) return failed(null);
+        reportNavigationError(null, t('app.workspaceTargetUnavailable'));
+        return false;
+      }
+      activatePerspective('session');
+      if (fromProject) setNavigationRevision(epoch);
+      publishSession(prepared.workspace);
       setDrawerOpen(false);return true;
     }catch(error){
       if(!cancelled())return failed(error);
@@ -218,7 +214,7 @@ export function useSessionSelection({ workspace, navigation, paneRequests, bound
       if(epoch===sessionSelectionRef.current && (!binding || windowEpoch===windowSwitchRef.current))setSessionLoading(false);
       resumeProjectOpening(epoch);
     }
-  }, [beginNavigation,activatePerspective,openSession,reportNavigationError,resumeProjectOpening,setBindToast]);
+  }, [beginNavigation,activatePerspective,prepareSession,publishSession,reportNavigationError,resumeProjectOpening,setBindToast]);
 
   return {
     selectCachedSession, selectSession,

@@ -12,7 +12,7 @@ import type { ManagementContext, ManagementNavigation } from './useManagementSta
 interface PaneActions {
   refreshPanes: (windowId: string, panes: HostPane[]) => void;
   selectWindow: (window: WorkspaceWindow) => Promise<string | null | undefined>;
-  selectPane: (id: string) => void;
+  selectPane: (id: string, panes: readonly HostPane[]) => void;
   selectSession: (name: string, window?: string, pane?: string) => Promise<boolean>;
   setDrawerOpen: (open: boolean) => void;
   forgetPaneAgent: (id: string) => void;
@@ -133,7 +133,7 @@ export function usePaneManagement({
       if ((isRexWindowAddress(windowId) || !showMap) && windowEpoch !== windowSwitchRef.current) return;
       if (!panes.some(pane => pane.id === selectPaneId)) return;
       if (showMap) setOpenMapFor(windowId);
-      selectPane(selectPaneId); // you split to work in the new pane
+      selectPane(selectPaneId, panes); // you split to work in the new pane
     } catch (e) {
       if (handledAuth(e)) return;
       toast.error(t('pane.splitFailed'));
@@ -188,7 +188,7 @@ export function usePaneManagement({
         paneClosure.warning(t('pane.closeUnconfirmed'));
         return;
       }
-      if (selectPaneId) selectPane(selectPaneId);
+      if (selectPaneId) selectPane(selectPaneId, panes);
       paneClosure.success(t('pane.closed'));
     } catch (error) {
       finishClose();

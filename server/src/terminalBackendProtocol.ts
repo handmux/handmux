@@ -11,6 +11,7 @@ export interface TerminalBackendCapabilities {
 }
 
 export interface TerminalPoint { col: number; row: number }
+export interface TmuxDraftTarget { epoch: string; session: string; window: string }
 
 export type PaneResizeAxis = 'width' | 'height';
 export interface PaneSplitRatio { id: string; ratio: number; beforeRatio: number }

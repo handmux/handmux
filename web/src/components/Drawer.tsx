@@ -255,7 +255,7 @@ export interface DrawerSelection {
   session: TmuxSession;
   windows: TmuxWindow[];
   window: TmuxWindow;
-  /** Optional pane target supplied by Inbox deep-links. Drawer rows do not need this. */
+  /** Exact target from an Inbox event or the pane picker. Window rows only provide hints. */
   paneId?: string | null;
   /** Structural pane data already included in the Drawer topology snapshot. */
   panes?: TmuxPane[];
@@ -1480,7 +1480,6 @@ export default function Drawer({
                             const windows = sessionWindows[name] || [];
                             if (!sessionId) return;
                             selectDrawerWindow({ session: session ?? { id: sessionId, name }, windows, window,
-                              ...(paneTargetId ? { paneId: paneTargetId } : {}),
                               ...(panes.length ? { panes: [...panes] } : {}) });
                           }}
                           onKeyDown={(event) => {
@@ -1490,7 +1489,6 @@ export default function Drawer({
                               const windows = sessionWindows[name] || [];
                               if (!sessionId) return;
                               selectDrawerWindow({ session: session ?? { id: sessionId, name }, windows, window,
-                                ...(paneTargetId ? { paneId: paneTargetId } : {}),
                                 ...(panes.length ? { panes: [...panes] } : {}) });
                             }
                           }}

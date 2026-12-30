@@ -1,4 +1,4 @@
-import { hostWindow } from './navigation.js';
+import { checkLayoutEpoch, hostWindow } from './navigation.js';
 import { useEffect } from 'react';
 import { getSessionTopology, getWindows, getPanes } from '../api.js';
 import { useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity } from '../hooks/useNavigationIdentityRefresh.js';
@@ -59,23 +59,25 @@ export function useTopologyPolling({ paneRequests, workspace, discoveryState, ma
     topologyPollKeyRef.current = null;
     // A selection completed in the background must be rechecked on foreground wake.
     if (document.hidden && current) prefetchedPanesRef.current.delete(current.panes);
-  }, [current?.window?.id, current?.session?.id]);
+  }, [current?.window?.id, current?.session?.id, current?.session.epoch]);
   const fetchCurrentTopology = async (periodic: boolean) => {
     const windowId = current?.window?.id;
     const sessionId = current?.session?.id;
     if (!windowId || !sessionId) return null;
     const navigationEpoch=sessionSelectionRef.current;
     let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
-    const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
+    const pollKey = `${sessionId}\0${current.session.epoch ?? ''}\0${windowId}\0${topologyRefreshRevision}`;
     const firstPoll = topologyPollKeyRef.current !== pollKey;
     let strip: HostWindow[] | undefined;
     // Entry, foreground wakes and explicit retries must not join an older read.
     const readPanes = async (fresh: boolean): Promise<HostPane[]> => {
       identityDiscovery = undefined;
       const onReadStart = () => { identityDiscovery = navigationDiscoveryRef.current; };
-      if (fresh || firstPoll) return getPanes(windowId, { fresh, onReadStart });
+      // A resumed tab may still address a valid pane in an entirely new tmux server.
+      if ((fresh || firstPoll) && !current.session.epoch) return getPanes(windowId, { fresh, onReadStart });
       const layout = await getPanes(windowId, { fresh, onReadStart, includeWindows: sessionId });
       if (Array.isArray(layout)) return layout;
+      checkLayoutEpoch(current.session, layout.epoch);
       strip = layout.windows.map(hostWindow);
       return layout.panes;
     };
@@ -92,9 +94,14 @@ export function useTopologyPolling({ paneRequests, workspace, discoveryState, ma
       if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes(true);
       if(navigationEpoch!==sessionSelectionRef.current)return null;
       if (firstPoll) topologyPollKeyRef.current = pollKey;
-      windows = firstPoll ? null : strip ?? (current?.session.projectOwned
-        ? await getWindows(sessionId, { fresh: !periodic })
-        : (await getSessionTopology([sessionId], { fresh: !periodic })).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null);
+      if (firstPoll) windows = null;
+      else if (strip) windows = strip;
+      else if (current.session.projectOwned) windows = await getWindows(sessionId, { fresh: !periodic });
+      else {
+        const row = (await getSessionTopology([sessionId], { fresh: !periodic })).find(row => row.session.id === sessionId);
+        checkLayoutEpoch(current.session, row?.session.epoch);
+        windows = row?.windows.map(hostWindow) ?? null;
+      }
     }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
     return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
   };
@@ -125,7 +132,7 @@ export function useTopologyPolling({ paneRequests, workspace, discoveryState, ma
     onError: recoverCurrentTopology,
     intervalMs: 5_000,
     enabled: !needToken && !!current?.window?.id,
-    deps: [current?.window?.id, current?.session?.id, topologyRefreshRevision, topologyRetryRevision],
+    deps: [current?.window?.id, current?.session?.id, current?.session.epoch, topologyRefreshRevision, topologyRetryRevision],
   });
 
   useNavigationIdentityRefresh({
@@ -133,9 +140,9 @@ export function useTopologyPolling({ paneRequests, workspace, discoveryState, ma
     excludedWindowId: current?.window.id,
     confirmation: current && navigationIdentitySourceReadyRef.current && navigationCanonicalRef.current?.sessionId === current.session.id
       && navigationCanonicalRef.current.window.id === current.window.id ? navigationCanonicalRef.current : undefined,
-    confirmationScope: JSON.stringify([needToken,navigationIdentitySourceRevision,current?.session.id,current?.session.name]),
+    confirmationScope: JSON.stringify([needToken,navigationIdentitySourceRevision,current?.session.id,current?.session.name,current?.session.epoch]),
     enabled: !needToken && navigationIdentitySourceReadyRef.current && !!current && !current.session.projectOwned && rootView === 'session',
-    scope: JSON.stringify([rootView, current?.session.id, current?.window.id, navigationRevision]),
+    scope: JSON.stringify([rootView, current?.session.id, current?.session.epoch, current?.window.id, navigationRevision]),
     runs: agentDiscovery?.runs ?? [],
     runsLoaded: agentDiscovery !== null,
     refreshKey: navigationIdentityRevision,

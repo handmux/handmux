@@ -5,7 +5,7 @@ import {usePaneTools} from '../features/panes/PaneTools.js';
 import { ProjectWindowBar, ProjectHome } from '../features/project/ProjectWorkspace.js';
 import ProjectAgentStartupGuide from '../projectTask/ProjectAgentStartupGuide.js';
 import { t } from '../i18n';
-import { terminalPaneLabel, terminalPaneTypeLabel } from '../terminalSessions.js';
+import { terminalPaneLabel, terminalPaneTypeLabel, terminalWindowScope } from '../terminalSessions.js';
 import LensBoot from '../components/LensBoot.jsx';
 import PaneSurfaceHost from '../components/PaneSurfaceHost.jsx';
 import type { useNavigationState } from './useNavigationState.js';
@@ -142,7 +142,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
       ) : displayWorkspace ? (
         <>
           {sessionBar}
-          {tiled ? <DesktopGrid key={JSON.stringify([displayWorkspace.session.id,displayWorkspace.window.id])}
+          {tiled ? <DesktopGrid key={terminalWindowScope(displayWorkspace.session,displayWorkspace.window.id)}
             ctx={desktopContext} current={displayWorkspace}/> : <>
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
           <div ref={solo} onMouseDown={standalone ? paneTools.onMouseDown : undefined}

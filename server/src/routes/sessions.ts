@@ -341,7 +341,8 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
         ? await terminalBackends.currentLayout(session, req.query.window, fresh, projectAgentLaunch?.releasedCarriers)
         : await terminalBackends.panes(req.query.window, fresh);
       if (!result) return res.status(404).json({ error: 'window not found' });
-      const send = (panes: unknown[]) => res.json('windows' in result ? { panes, windows: result.windows } : panes);
+      const send = (panes: unknown[]) => res.json('windows' in result
+        ? { panes, windows: result.windows, ...('epoch' in result ? { epoch: result.epoch } : {}) } : panes);
       if (!result.identify) return send(result.panes);
       const { panes } = result;
       // Terminal navigation needs fresh topology before optional Agent identity.

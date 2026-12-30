@@ -12,7 +12,8 @@ import type {
   CompositionEvent,
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { sendText } from '../api.js';
+import { ApiError, sendText } from '../api.js';
+import type { TmuxDraftTarget } from '../../../server/src/terminalBackendProtocol.js';
 import { authHandled } from '../authGuard.js';
 import KeyBar from './KeyBar.jsx';
 import FavDrawer from './FavDrawer.jsx';
@@ -63,6 +64,7 @@ export interface BottomDockProps {
   desktopUnified?: boolean;
   commandEnter?: boolean;
   draftKey?: string;
+  draftTarget?: TmuxDraftTarget | null;
   onDraftSubmitting?: (active:boolean) => void;
   onDraftSubmitted?: () => void;
   onDraftDismiss?: () => void;
@@ -199,7 +201,7 @@ function BottomDock({
   pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
-  desktopUnified = false, commandEnter = false, draftKey, onDraftSubmitting, onDraftSubmitted, onDraftDismiss, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
+  desktopUnified = false, commandEnter = false, draftKey, draftTarget, onDraftSubmitting, onDraftSubmitted, onDraftDismiss, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
 }: BottomDockProps, fwdRef: ForwardedRef<BottomDockHandle>) {
   // Preserve the input DOM while live authority is rechecked. Each revoke/regrant or
   // carrier change invalidates callbacks, native picker returns and queued upload files.
@@ -818,6 +820,12 @@ function BottomDock({
     if (recording) { suppressVoiceRef.current = true; void voice.stop(); }
   };
 
+  const sendToPane = (text: string, enter: boolean) => {
+    // An unresolved desktop target must not fall back to a pane-only write.
+    if (draftTarget === null) throw new ApiError('Missing tmux target', 409, null, 'TMUX_TOPOLOGY_CHANGED');
+    return draftTarget ? sendText(pane, text, enter, draftTarget) : sendText(pane, text, enter);
+  };
+
   // Type the draft, optionally followed by Enter. Lock synchronously before the request: /send waits
   // for tmux's text→Enter pacing, so leaving the editor active let rapid taps launch the same request
   // several times before the first one returned.
@@ -829,7 +837,7 @@ function BottomDock({
     onDraftSubmitting?.(true);
     stopVoiceForSubmit();
     try {
-      await sendText(pane, text, enter);
+      await sendToPane(text, enter);
       if (!isAccessCurrent(accessOwner)) return;
       if (enter) onSent?.(text);
       else onSent?.(text, false); // record the sent command (App pushes it into the session's recent list)
@@ -952,7 +960,7 @@ function BottomDock({
 
   const sendFav = async (text: string): Promise<void> => {
     if (!isAccessCurrent(accessOwner) || !pane) return;
-    try { await sendText(pane, text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
+    try { await sendToPane(text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
     catch (error) { reportInputError(error); }
   };
 

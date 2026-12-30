@@ -246,7 +246,8 @@ async function check(engine, files, device = 'desktop') {
     await a.locator('.pane-draft .input-send').click();
     await draft.waitFor({state:'hidden'});
     assert.equal(await hasDraft(keyboard),false);
-    assert.deepEqual(writes.pop(),{path:'/api/send',pane:'%1',text:'kept-by-A',enter:true});
+    assert.deepEqual(writes.pop(),{path:'/api/send',pane:'%1',text:'kept-by-A',enter:true,
+      expected:{epoch:session.epoch,session:session.id,window:'@1'}});
     assert.equal(await b.evaluate(node=>node.contains(document.activeElement)),false);
     await Promise.all([page.waitForRequest('**/api/input'),page.keyboard.press('x')]);
     assert.deepEqual(writes.pop(),{path:'/api/input',pane:'%1',hex:'78'});

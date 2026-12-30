@@ -90,6 +90,7 @@ const api = vi.hoisted(() => ({
   closePane: vi.fn(),
   renameWindow: vi.fn(),
   swapWindows: vi.fn(),
+  transferWindow: vi.fn(),
 }));
 const storage = vi.hoisted(() => ({ applyWorkspaceRestoreMapping: vi.fn() }));
 const streamOverride = vi.hoisted(() => ({ run: null as typeof import('./agentConversationApi.js').streamAgentConversation | null }));
@@ -283,12 +284,12 @@ vi.mock('./components/WindowBar.jsx', async original => {
 vi.mock('./components/BottomDock.jsx', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    default: forwardRef(({access}: BottomDockProps, ref) => {
+    default: forwardRef(({access,draftKey}: BottomDockProps, ref) => {
       useImperativeHandle(ref, () => ({
         focusComposer: bottomDock.focusComposer,
         composerFocused: () => false,
       }), []);
-      return <div className="bottom-dock"><textarea className="input-text" data-testid="dock-input" data-input-allowed={access?.allowed ?? true} /></div>;
+      return <div className="bottom-dock"><textarea className="input-text" data-testid="dock-input" data-draft-key={draftKey} data-input-allowed={access?.allowed ?? true} /></div>;
     }),
   };
 });
@@ -1170,6 +1171,7 @@ describe('App live tmux topology recovery', () => {
 
   it('switches to a surviving pane when the remembered pane is closed externally', async () => {
     const refreshed = deferred<typeof oldPane[]>();
+    localStorage.setItem('tw_keyboard_mode','mobile');
     localStorage.setItem('tw_bound', JSON.stringify([oldSession.name]));
     api.getSessions.mockResolvedValue([oldSession]);
     api.getWindows.mockResolvedValue([oldWindow]);
@@ -1181,9 +1183,203 @@ describe('App live tmux topology recovery', () => {
     await renderApp();
     expect(screen.getByTestId('terminal-pane').textContent).toBe(oldPane.id);
 
-    refreshed.resolve([newPane]);
+    refreshed.resolve([{...oldPane,id:'%9',active:false},newPane]);
     await flush();
     expect(screen.getByTestId('terminal-pane').textContent).toBe(newPane.id);
+  });
+
+  it.each(['move','last','recreated','restart'])('checks fresh window ownership before restoring after a 404 (%s)', async change => {
+    const session = {...oldSession, epoch:'100:200'};
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValue([{session, windows:[
+      {...oldWindow,paneList:[{...oldPane,agent:null}]}, ...(change === 'last' ? [] : [newWindow]),
+    ]}]);
+    await renderApp();
+    expect(terminalProps().pane).toBe(oldPane.id);
+    api.getSessionTopology.mockResolvedValue(change === 'last'
+      ? [{session:{id:'$2',name:'target'},windows:[]}]
+      : [{session:change === 'restart' ? {...session,epoch:'200:300'} : change === 'recreated' ? {...session,id:'$3'} : session,
+        windows:[{...newWindow,paneList:[{...newPane,agent:null}]}]}]);
+    api.getPanes.mockImplementation(async (_id, options) => {
+      if (options?.includeWindows === session.id) throw new ApiError('window not found',404);
+      return [newPane];
+    });
+    await flush(5000);
+    if (change === 'restart') {
+      expect(terminalProps().pane).toBe(newPane.id);
+    } else {
+      expect(screen.queryByTestId('terminal-pane')).toBeNull();
+      expect(screen.getByText('终端或窗口已变化，请刷新后重新选择窗口。')).toBeTruthy();
+      expect(JSON.parse(localStorage.getItem('tw_win')!)[session.id]).toBe(oldWindow.id);
+    }
+  });
+
+  async function openWithEpoch() {
+    const session = {...oldSession,epoch:'100:200'};
+    const panes = [{...oldPane,agent:null}];
+    const windows = [{...oldWindow,paneList:panes}];
+    localStorage.setItem('tw_keyboard_mode','desktop');
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValue([{session,windows}]);
+    await renderApp();
+    const input = screen.getByTestId<HTMLTextAreaElement>('dock-input');
+    expect(input.dataset.draftKey).toContain(session.epoch);
+    fireEvent.change(input,{target:{value:'previous instance'}});
+    api.getSessionTopology.mockClear();
+    api.getPanes.mockClear();
+    return {session,panes,windows,input};
+  }
+
+  it.each(['poll','focus'])('isolates a draft after tmux reuses all ids on %s', async wake => {
+    const {session,panes,windows,input} = await openWithEpoch();
+    const replacement = {...session,epoch:'300:400'};
+    api.getPanes.mockImplementation(async (_id,options) => options?.includeWindows
+      ? {windows,panes,epoch:replacement.epoch} : panes);
+    api.getSessionTopology.mockResolvedValue([{session:replacement,windows}]);
+    if (wake === 'focus') act(() => window.dispatchEvent(new Event('focus')));
+    await flush(wake === 'focus' ? 0 : 5000);
+    const next = screen.getByTestId<HTMLTextAreaElement>('dock-input');
+    expect(next.dataset.draftKey).toContain(replacement.epoch);
+    expect(next).not.toBe(input);
+    expect(next.value).toBe('');
+    expect(api.getPanes).toHaveBeenCalledOnce();
+    expect(api.getSessionTopology).toHaveBeenCalledOnce();
+  });
+
+  it.each(['100:200',undefined])('keeps a live draft without additional roster reads for layout epoch %s', async epoch => {
+    const {panes,windows,input} = await openWithEpoch();
+    api.getPanes.mockResolvedValue({panes,windows,epoch});
+    await flush(5000);
+    expect(screen.getByTestId('dock-input')).toBe(input);
+    expect(input.value).toBe('previous instance');
+    expect(api.getPanes).toHaveBeenCalledOnce();
+    expect(api.getSessionTopology).not.toHaveBeenCalled();
+  });
+
+  it('checks the tmux instance on the first identity read after opening from structure', async () => {
+    const session = {...oldSession,epoch:'100:200'};
+    const replacement = {...session,epoch:'300:400'};
+    const panes = [{...oldPane,agent:null}];
+    const windows = [{...oldWindow,paneList:panes}];
+    localStorage.setItem('tw_keyboard_mode','desktop');
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValueOnce([{session,windows:[{...oldWindow,paneList:[oldPane]}]}])
+      .mockResolvedValue([{session:replacement,windows}]);
+    api.getPanes.mockImplementation(async (_id,options) => options?.includeWindows
+      ? {windows,panes,epoch:replacement.epoch} : panes);
+    await renderApp();
+    expect(screen.getByTestId('dock-input').dataset.draftKey).toContain(replacement.epoch);
+    expect(api.getPanes).toHaveBeenCalledOnce();
+  });
+
+  it('uses the legacy array follow-up to detect a changed tmux epoch', async () => {
+    const {session,panes,windows} = await openWithEpoch();
+    const replacement = {...session,epoch:'300:400'};
+    api.getPanes.mockResolvedValue(panes);
+    api.getSessionTopology.mockResolvedValue([{session:replacement,windows}]);
+    await flush(5000);
+    expect(screen.getByTestId('dock-input').dataset.draftKey).toContain(replacement.epoch);
+    expect(api.getPanes).toHaveBeenCalledOnce();
+  });
+
+  it('retires the old terminal before resolving a confirmed tmux restart', async () => {
+    const {session,panes,windows} = await openWithEpoch();
+    const pending = deferred();
+    api.getPanes.mockResolvedValue({panes,windows,epoch:'300:400'});
+    api.getSessionTopology.mockReturnValue(pending.promise);
+    await flush(5000);
+    expect(screen.queryByTestId('dock-input')).toBeNull();
+    pending.resolve([{session:{...session,name:'unrelated',epoch:'300:400'},windows}]);
+    await flush();
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(screen.getByText('终端或窗口已变化，请刷新后重新选择窗口。')).toBeTruthy();
+  });
+
+  it('does not reclaim a newer navigation when a restart lookup resolves late', async () => {
+    const {session,panes,windows} = await openWithEpoch();
+    const pending = deferred();
+    api.getPanes.mockResolvedValue({panes,windows,epoch:'300:400'});
+    api.getSessionTopology.mockReturnValue(pending.promise);
+    await flush(5000);
+    await chooseIndependentSession();
+    expect(terminalProps().pane).toBe('%independent');
+    pending.resolve([{session:{...session,epoch:'300:400'},windows}]);
+    await flush();
+    expect(terminalProps().pane).toBe('%independent');
+    expect(screen.queryByText('终端或窗口已变化，请刷新后重新选择窗口。')).toBeNull();
+  });
+
+  it('reports a changed tmux owner on a rejected reorder and refreshes the original session', async () => {
+    const {session,windows} = await openWithEpoch();
+    const extended = [...windows,{...newWindow,paneList:[{...newPane,agent:null}]}];
+    api.getSessionTopology.mockResolvedValue([{session,windows:extended}]);
+    api.swapWindows.mockRejectedValueOnce(new ApiError('changed',409,null,'TMUX_TOPOLOGY_CHANGED'));
+    await act(async () => {await roleEntry.drawer!.onReorderWindow!(session,extended.map(w=>w.id),oldWindow.id,1);});
+    expect(api.swapWindows).toHaveBeenCalledOnce();
+    expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
+    expect(windowBarProps().windows.map(w=>w.id)).toEqual(extended.map(w=>w.id));
+    expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('请刷新后重新选择窗口');
+  });
+
+  it.each(['window','drawer'])('rejects a cached %s target when the layout belongs to another tmux instance', async entry => {
+    const {session,windows} = await openWithEpoch();
+    const moved = {...newWindow,paneList:[newPane]};
+    api.getPanes.mockResolvedValue({panes:[newPane],windows:[moved],epoch:'300:400'});
+    await act(async () => {
+      if (entry === 'drawer') await roleEntry.drawer!.onSelectSession({session,windows:[...windows,moved],window:moved});
+      else await windowBarProps().onSelectWindow(moved);
+    });
+    expect(terminalProps().pane).toBe(oldPane.id);
+    expect(screen.getByText('终端或窗口已变化，请刷新后重新选择窗口。')).toBeTruthy();
+  });
+
+  it('lets a local transfer finish following its pane across a concurrent 404', async () => {
+    const target = {id:'$2',name:'target'};
+    const moving = {...oldWindow,paneList:[{...oldPane,agent:null}]};
+    const remaining = {...newWindow,paneList:[{...newPane,agent:null}]};
+    const receipt = deferred<string>();
+    localStorage.setItem('tw_bound',JSON.stringify([oldSession.name,target.name]));
+    api.getSessions.mockResolvedValue([oldSession,target]);
+    api.getSessionTopology.mockResolvedValue([
+      {session:oldSession,windows:[moving,remaining]},{session:target,windows:[]},
+    ]);
+    api.transferWindow.mockReturnValue(receipt.promise);
+    await renderApp();
+    let transfer: Promise<boolean> | undefined;
+    act(() => {transfer = roleEntry.drawer!.onTransferWindow!(oldSession,target,moving,undefined,false);});
+    await flush();
+    api.getSessionTopology.mockResolvedValue([
+      {session:oldSession,windows:[remaining]},{session:target,windows:[moving]},
+    ]);
+    api.getPanes.mockRejectedValueOnce(new ApiError('window not found',404));
+    await flush(5000);
+    expect(terminalProps().pane).toBe(oldPane.id);
+    await act(async () => { receipt.resolve(moving.id); await transfer; });
+    expect(roleEntry.drawer!.currentSessionName).toBe(target.name);
+    expect(terminalProps().pane).toBe(oldPane.id);
+  });
+
+  it('waits for the next poll when the recovery roster is temporarily empty', async () => {
+    localStorage.setItem('tw_bound',JSON.stringify([oldSession.name]));
+    api.getSessions.mockResolvedValue([oldSession]);
+    api.getSessionTopology.mockResolvedValue([{session:oldSession,windows:[
+      {...oldWindow,paneList:[{...oldPane,agent:null}]},
+    ]}]);
+    await renderApp();
+    api.getSessions.mockResolvedValue([]);
+    api.getSessionTopology.mockResolvedValue([]);
+    api.getPanes.mockRejectedValue(new ApiError('window not found',404));
+    await flush(5000);
+    expect(terminalProps().pane).toBe(oldPane.id);
+    api.getSessions.mockResolvedValue([newSession]);
+    api.getSessionTopology.mockResolvedValue([{session:newSession,windows:[
+      {...newWindow,paneList:[{...newPane,agent:null}]},
+    ]}]);
+    await flush(5000);
+    expect(terminalProps().pane).toBe(newPane.id);
   });
 
   it('reopens the same session by name after tmux recreates every topology id', async () => {
@@ -2035,7 +2231,7 @@ describe('App automatic navigation identities', () => {
       fireEvent.click(requiredElement(document,'[data-window-id="@2"]'));
     } else fireEvent.click(requiredElement(view.container,'[data-win="@2"]'));
     await flush();
-    expect(api.getPanes).toHaveBeenCalledWith('@2',{fresh:true,identity:false});
+    expect(api.getPanes).toHaveBeenCalledWith('@2',{fresh:true,identity:false,includeWindows:session.id});
     expect(windowBarProps().currentWindowId).toBe('@2');
     expect(terminalProps().pane).toBe('%2');
     expect(view.container.querySelector(`[data-win="@2"] .${mark}`)).not.toBeNull();
@@ -2542,6 +2738,60 @@ describe('App management dimensions', () => {
     }); });
     expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();
     expect(screen.getByText('终端可能已关闭，请选择其他终端或重试。')).toBeTruthy();
+  });
+
+  it.each(['inbox','picker'])('rejects a stale %s pane even when it is still in the visible outline', async entry => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
+    await renderManagedSession();
+    api.getPanes.mockResolvedValue([stalePanes[0]]);
+    await act(async () => {
+      if (entry === 'inbox') await roleEntry.inbox!.onSelectRow({
+        pane:'%2',session:session.name,window:staleWindow.id,windowName:staleWindow.name,
+        view:'done',msg:'Done',ts:3,agent:'codex',terminalNotificationId:'keep',
+      });
+      else await roleEntry.drawer!.onSelectSession({session,windows:[staleWindow],window:staleWindow,paneId:'%2'});
+    });
+    expect(terminalProps().pane).toBe('%1');
+    expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();
+    expect(screen.getByText('要打开的内容暂时不可用。')).toBeTruthy();
+  });
+
+  it('loads the new session when a drawer selection reuses tmux ids after a restart', async () => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
+    await renderManagedSession();
+    api.getPanes.mockResolvedValue([{...stalePanes[0],id:'%new'}]);
+    await act(async () => { await roleEntry.drawer!.onSelectSession({
+      session:{...session,epoch:'200:300'}, windows:[staleWindow], window:staleWindow,
+    }); });
+    expect(terminalProps().pane).toBe('%new');
+  });
+
+  it('rejects a delayed pane-map selection after the tapped pane has closed', async () => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
+    await renderManagedSession();
+    const choose = windowBarProps().onSelectPane;
+    api.getPanes.mockResolvedValue([stalePanes[0]]);
+    await flush(5000);
+    act(() => choose('%2'));
+    expect(terminalProps().pane).toBe('%1');
+    expect(JSON.parse(localStorage.getItem('tw_pane')!)['@1']).toBe('%1');
+    expect(screen.getByText('要打开的内容暂时不可用。')).toBeTruthy();
+  });
+
+  it.each(['window','drawer'])('checks the session of a cached %s target on the existing fresh pane read', async entry => {
+    await renderManagedSession();
+    const moved = {...staleWindow,id:'@moved'};
+    api.getPanes.mockImplementation(async (_id, options) => {
+      if (options?.includeWindows === session.id) throw new ApiError('window not found',404);
+      return [{...stalePanes[0],id:'%moved'}];
+    });
+    await act(async () => {
+      if (entry === 'drawer') await roleEntry.drawer!.onSelectSession({session,windows:[staleWindow,moved],window:moved});
+      else await windowBarProps().onSelectWindow(moved);
+    });
+    expect(windowBarProps().currentWindowId).toBe(staleWindow.id);
+    expect(terminalProps().pane).toBe('%1');
+    expect(screen.getByText('要打开的内容暂时不可用。')).toBeTruthy();
   });
 
   it('keeps the newer created window selected after an older readback finishes last', async () => {
@@ -3499,6 +3749,53 @@ describe('App management dimensions', () => {
 });
 
 describe('App window switching', () => {
+  it.each(['restore','drawer','tab'])('uses host focus on %s when memory is stale and retains a valid local selection', async entry => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
+    const session = {id:'$1',name:'work'};
+    const home = {id:'@1',name:'home',panes:1};
+    const panes = [{id:'%2',active:false,agent:null},{id:'%3',active:true,agent:null}];
+    const target = {id:'@2',name:'target',panes:2,activePaneId:'%2',paneList:panes};
+    const windows = entry === 'restore' ? [target] : [home,target];
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    localStorage.setItem('tw_pane',JSON.stringify({'@2':'%gone'}));
+    api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValue([{session,windows}]);
+    api.getPanes.mockImplementation(async id => id === home.id ? [{id:'%1',agent:null}] : panes);
+    await renderApp();
+    await act(async () => {
+      if (entry === 'tab') await windowBarProps().onSelectWindow(target);
+      if (entry === 'drawer') await roleEntry.drawer!.onSelectSession({session,windows,window:target});
+    });
+    expect(terminalProps().pane).toBe('%3');
+    api.getPanes.mockResolvedValue(panes.map(pane => ({...pane,active:!pane.active})));
+    await flush(5000);
+    expect(terminalProps().pane).toBe('%3');
+  });
+
+  it.each(['window','pane','project'])('keeps the current workspace when a notification has a stale target (%s)', async kind => {
+    const worker = new EventTarget();
+    Object.defineProperty(navigator,'serviceWorker',{value:worker,configurable:true});
+    const current = {id:'$1',name:'current'}, source = {id:'$2',name:'source'};
+    const home = {id:'@1',name:'home',panes:1,paneList:[{id:'%1',agent:null}]};
+    const remaining = {id:'@2',name:'remaining',panes:1,paneList:[{id:'%2',agent:null}]};
+    localStorage.setItem('tw_bound',JSON.stringify([current.name]));
+    api.getSessions.mockResolvedValue([current,source]);
+    api.getSessionTopology.mockResolvedValue([{session:current,windows:[home]},{session:source,windows:[remaining]}]);
+    const view = await renderApp();
+    if (kind === 'project') { chooseProjectHome(); await flush(); }
+    const surface = requiredElement(view.container,kind === 'project' ? '.project-content' : '[data-testid="terminal-pane"]');
+    await act(async () => {
+      worker.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:source.name,
+        window:kind === 'pane' ? remaining.id : '@moved', pane:'%gone'}}));
+    });
+    await flush();
+    expect(view.container.contains(surface)).toBe(true);
+    expect(roleEntry.drawer!.rootView).toBe(kind === 'project' ? 'project' : 'session');
+    if (kind !== 'project') expect(terminalProps().pane).toBe('%1');
+    expect(JSON.parse(localStorage.getItem('tw_win')!)[source.id]).toBeUndefined();
+    expect(screen.getByText('要打开的内容暂时不可用。')).toBeTruthy();
+  });
+
   it('keeps a late Session rename off another perspective and preserves a newer rename form',async()=>{
     const a={id:'$1',name:'a'},b={id:'$2',name:'b'},w={id:'@1',name:'a',panes:1,active:true};
     const rename=deferred();localStorage.setItem('tw_bound',JSON.stringify(['a','b']));
@@ -3812,9 +4109,14 @@ describe('App unified drawer navigation', () => {
     act(()=>roleEntry.drawer!.onSelectProject!(project));
     const available = {id:'$8',name:'available'};
     api.getSessions.mockResolvedValue([session,available]);
-    api.getSessionTopology.mockResolvedValue([{session:available,windows:[{...win,paneList:[pane]}]}]);
+    const second = {...pane,id:'%second'};
+    localStorage.setItem('tw_pane',JSON.stringify({[win.id]:second.id}));
+    api.getSessionTopology.mockResolvedValue([{session:available,windows:[
+      {...win,panes:2,paneList:[{...pane,active:false},second]},
+    ]}]);
     act(()=>roleEntry.drawer!.onBind());await flush();
     fireEvent.click(screen.getByRole('button',{name:'available'}));await flush();
+    expect(terminalProps().pane).toBe(pane.id);
     expect(document.querySelectorAll('.action-toast')).toHaveLength(1);
     expect(requiredElement(document,'.action-toast').textContent).toBe('已将终端「available」添加到本机');
     await flush(2600);expect(container.querySelector('.action-toast')).toBeNull();
@@ -5779,6 +6081,24 @@ describe('project role Window prepare and atomic publication',()=>{
   for(let i=0;i<10;i++)await flush(1_000);
   expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledTimes(5);
   expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([, ,read])=>read==='fresh')).toBe(false);
+ });
+ it('waits for the project owner to reopen the carrier after a tmux epoch change',async()=>{
+  const f=await setup('terminal','terminal');
+  const session={id:f.runtimeA.target.sessionId,name:f.runtimeA.target.sessionName,projectOwned:true,epoch:'100:200'};
+  api.getSessionTopology.mockResolvedValue([{session,windows:[f.winA]}]);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA,operationId:'before-restart'});
+  await flush(2000);
+  expect(screen.getByTestId('dock-input').dataset.inputAllowed).toBe('true');
+  api.getSessionTopology.mockClear();
+  api.getPanes.mockResolvedValue({panes:[f.paneA],windows:[f.winA],epoch:'300:400'});
+  await flush(5000);
+  expect(screen.getByTestId('dock-input').dataset.inputAllowed).toBe('false');
+  expect(api.getSessionTopology).not.toHaveBeenCalled();
+  api.getSessionTopology.mockResolvedValue([{session:{...session,epoch:'300:400'},windows:[f.winA]}]);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA,operationId:'after-restart'});
+  await flush(2000);
+  expect(screen.getByTestId('dock-input').dataset.inputAllowed).toBe('true');
+  expect(api.getSessionTopology).toHaveBeenCalledOnce();
  });
  it('restarts a project role through the existing confirmation and follows the same conversation to its replacement pane',async()=>{
   const f=await setup('chat','terminal',true);

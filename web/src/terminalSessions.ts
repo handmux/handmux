@@ -89,6 +89,14 @@ export function isRexWindowAddress(value: string | null | undefined): boolean {
   return value?.startsWith('rex:w:') === true;
 }
 
+// Rex addresses already contain the instance. tmux can reuse every ID after
+// restart. Keep incomplete snapshots local to this page, away from legacy drafts.
+export function terminalWindowScope(session: {id: string; epoch?: string} | undefined, windowId: string | undefined): string {
+  return JSON.stringify(isRexWindowAddress(windowId)
+    ? [session?.id, windowId]
+    : [session?.id, windowId, session?.epoch || performance.timeOrigin]);
+}
+
 export function isRexPaneAddress(value: string | null | undefined): boolean {
   return value?.startsWith('rex:p:') === true;
 }

@@ -10,7 +10,7 @@ import {
 import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget, RexWindowTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { PaneGridResize, PaneSplitResize, TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
+import type { PaneGridResize, PaneSplitResize, TerminalBackendCapabilities, TerminalPoint, TmuxDraftTarget } from './terminalBackendProtocol.js';
 import { submitStartupCommand } from './terminalStartup.js';
 import { capTrailingBlankRows } from './trimCapture.js';
 import { isPaneId, isSessionId, isValidStartupCmd, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
@@ -31,7 +31,7 @@ interface RequestLifetime {
 export interface TerminalPaneBackend {
   readonly capabilities: TerminalBackendCapabilities;
   history(lines: number): Promise<HistoryFrame>;
-  send(text: string, enter: boolean, request: RequestLifetime): Promise<void>;
+  send(text: string, enter: boolean, request: RequestLifetime, expected?: TmuxDraftTarget): Promise<void>;
   raw(hex: string, request: RequestLifetime): Promise<void>;
   click(point: TerminalPoint, request: RequestLifetime): Promise<boolean>;
   keys(keys: string[], request: RequestLifetime): Promise<void>;
@@ -100,8 +100,9 @@ async function tmuxHistory(commands: TmuxTerminalCommands, pane: string, lines: 
 }
 
 export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): TerminalPaneBackend {
-  const write = (action: () => Promise<void>) => serializePaneInput(pane, async () => {
-    await commands.exitCopyModeIfActive(pane);
+  const write = (action: () => Promise<void>, expected?: TmuxDraftTarget) => serializePaneInput(pane, async () => {
+    if (expected) await commands.exitCopyModeIfActive(pane, expected);
+    else await commands.exitCopyModeIfActive(pane);
     assertRequestAuthority();
     await action();
   });
@@ -116,15 +117,17 @@ export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): T
   return {
     capabilities: TMUX_TERMINAL_CAPABILITIES,
     history: depth => tmuxHistory(commands, pane, depth),
-    send: (text, enter) => write(async () => {
-      await commands.sendText(pane, text);
+    send: (text, enter, _request, expected) => write(async () => {
+      if (expected) await commands.sendText(pane, text, undefined, expected);
+      else await commands.sendText(pane, text);
       if (enter) {
         // Supporting TUIs receive the explicit bracketed boundary. The gap helps older shells.
         if (text) await delay(120);
         assertRequestAuthority();
-        await commands.sendEnter(pane);
+        if (expected) await commands.sendEnter(pane, expected);
+        else await commands.sendEnter(pane);
       }
-    }),
+    }, expected),
     raw: hex => write(() => commands.sendHexInput(pane, hex)),
     click: point => mouseWrite(point, async (coords, info) => {
       if (!info.mouseSgr) return false;
@@ -584,10 +587,10 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
         // Only ordinary multi-window sessions need navigation hints for other windows.
         const panes = await view.listPanes(id);
         if (windows.length === 1 || (await view.listSessions(released)).find(row => row.id === session)?.projectOwned) {
-          return { panes, identify: true as const, windows };
+          return { panes, identify: true as const, epoch: view.epoch, windows };
         }
         const byWindow = navigationPanes([await view.listAllPanes(session)]);
-        return { panes, identify: true as const, windows: windows.map(window => window.id === id ? window :
+        return { panes, identify: true as const, epoch: view.epoch, windows: windows.map(window => window.id === id ? window :
           { ...window, paneList: byWindow.get(window.id) ?? [] }) };
       }
       const target = requireResource(id, 'w');

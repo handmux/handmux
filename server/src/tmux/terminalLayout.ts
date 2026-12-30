@@ -18,10 +18,13 @@ export async function terminalLayout(snapshot: TmuxPaneSnapshot) {
     throw error;
   });
   const seen = new Set<string>();
+  let epoch: string | undefined;
   for (const [session, sessionName, role, terminal, project, operation, terminalProject,
     window, name, selected, count, cols, lines, id, index, active, width, height, command, cwd, left, top, tty, logicalId, pid, start] of rows) {
+    // All rows come from one tmux server. Keep its identity with this pinned generation.
+    epoch ??= `${pid}:${start}`;
     if (!sessions.has(session)) {
-      sessions.set(session, [session, sessionName, role, terminal, project, operation, terminalProject, logicalId, `${pid}:${start}`]);
+      sessions.set(session, [session, sessionName, role, terminal, project, operation, terminalProject, logicalId, epoch]);
       windows.set(session, []);
     }
     if (active === '1') windows.get(session)!.push({
@@ -38,6 +41,7 @@ export async function terminalLayout(snapshot: TmuxPaneSnapshot) {
     });
   }
   return {
+    ...(epoch ? { epoch } : {}),
     async listSessions(released?: ReleasedProjectCarriers) { return sessionsFromRows([...sessions.values()], released); },
     async listWindows(session: string) {
       const result = windows.get(session);

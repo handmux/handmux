@@ -2,8 +2,9 @@ import { ApiError, getSessionTopology, transferWindow, type TmuxSession, type Tm
 import { UnauthorizedError } from '../../apiErrors.js';
 import { sameOwner } from '../../components/desktopNavigationOrder.js';
 import { getLastPane, remember, terminalDraftKey, transferWindowHistory } from '../../storage.js';
-import { isRexWindowAddress, terminalSessionBackend } from '../../terminalSessions.js';
+import { isRexWindowAddress, terminalWindowScope } from '../../terminalSessions.js';
 import { transferIdeas } from '../ideas/windowIdentity.js';
+import { acceptsWindow } from './windowTransfer.js';
 
 export function movedPaneAddress(pane: string, windowId: string) {
   return isRexWindowAddress(windowId) ? windowId.replace('rex:w:', 'rex:p:') + ':' + pane.split(':').at(-1) : pane;
@@ -14,8 +15,8 @@ function transferLocalData(source: TmuxSessionTopology, original: TmuxWindow,
   const from = source.session, to = target.session;
   const previous = getLastPane(original.id);
   if (previous) remember({ windowId: moved.id, paneId: movedPaneAddress(previous, moved.id) });
-  const oldScope = JSON.stringify([from.id, original.id]);
-  const newScope = JSON.stringify([to.id, moved.id]);
+  const oldScope = terminalWindowScope(from, original.id);
+  const newScope = terminalWindowScope(to, moved.id);
   const panes = new Set(original.paneList?.map(pane => pane.id));
   for (const pane of moved.paneList ?? []) panes.add(movedPaneAddress(pane.id, original.id));
   for (const pane of panes) {
@@ -49,8 +50,7 @@ export async function executeTransfer(source: TmuxSession, target: TmuxSession,
   const from = initial.find(row => sameOwner(row.session, source));
   const to = initial.find(row => sameOwner(row.session, target));
   const original = from?.windows.find(item => item.id === win.id);
-  if (!from || !to || !original || source.id === target.id || source.projectOwned || target.projectOwned
-    || terminalSessionBackend(source) !== terminalSessionBackend(target)
+  if (!from || !to || !original || !acceptsWindow(source, target)
     || (from.windows.length === 1) !== last || (before && !to.windows.some(item => item.id === before))) {
     throw new Error('Window transfer target changed');
   }

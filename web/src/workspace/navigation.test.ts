@@ -3,11 +3,15 @@ import { pickSelectionPane, selectionNavigationPanes, withNavigationWindows } fr
 import { rememberRexGrid } from './paneGrid.js';
 
 describe('workspace navigation', () => {
-  it('prefers explicit selection, then the remembered pane, then the first available pane', () => {
+  it('requires an exact explicit pane and falls back only for ordinary opens', () => {
     const panes = [{id:'a'}, {id:'b'}, {id:'c', active:true}];
-    expect(pickSelectionPane(panes, 'b', 'c')).toBe('c');
-    expect(pickSelectionPane(panes, 'b', 'missing')).toBe('b');
-    expect(pickSelectionPane(panes, 'missing')).toBe('a');
+    expect(pickSelectionPane(panes, 'b', 'a')).toBe('a');
+    expect(pickSelectionPane(panes, 'b', 'missing')).toBeNull();
+    expect(pickSelectionPane(panes, 'b')).toBe('b');
+    expect(pickSelectionPane(panes, 'missing')).toBe('c');
+    expect(pickSelectionPane(panes, null)).toBe('c');
+    expect(pickSelectionPane(panes.slice(0, 2), null, null, 'b')).toBe('b');
+    expect(pickSelectionPane(panes.slice(0, 2), null, null, 'gone')).toBe('a');
   });
 
   it('keeps confirmed marks during a structure refresh only for the same command', () => {

@@ -178,6 +178,19 @@ describe('api request timeout', () => {
     expect(await p).toBeInstanceOf(Error);
   });
 
+  it('preserves the tmux epoch in an extended layout and accepts older responses', async () => {
+    const panes = [{id:'%1',active:true}];
+    const windows = [{id:'@1',name:'main',active:true,panes:1}];
+    const layout = {panes,windows,epoch:'100:200'};
+    const fetch = vi.fn().mockResolvedValueOnce(jsonRes(200,layout))
+      .mockResolvedValueOnce(jsonRes(200,{panes,windows})).mockResolvedValueOnce(jsonRes(200,panes));
+    vi.stubGlobal('fetch',fetch);
+    const read = () => getPanes('@1',{includeWindows:'$0'});
+    await expect(read()).resolves.toEqual(layout);
+    await expect(read()).resolves.toEqual({panes,windows});
+    await expect(read()).resolves.toEqual(panes);
+  });
+
   it('shares concurrent pane lookups for the same window', async () => {
     const resolvers = [];
     const fetch = vi.fn(() => new Promise((resolve) => { resolvers.push(resolve); }));

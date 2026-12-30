@@ -2,7 +2,7 @@
 // wheel scroll to full-screen apps. This is the hot path the phone polls. Mounted under /api.
 import express from 'express';
 import { gzipSync } from 'node:zlib';
-import { isPaneId, isWindowId } from '../tmux/commands.js';
+import { isPaneId, isTmuxDraftTarget, isWindowId, TmuxDraftTargetChanged } from '../tmux/commands.js';
 import { isAllowedKey } from '../keyNames.js';
 import { replyTerminalError, tmuxPaneBackend } from '../terminalBackends.js';
 import type { TerminalBackends } from '../terminalBackends.js';
@@ -109,13 +109,21 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
   });
 
   r.post('/send', async (req: Request, res: Response, next: NextFunction) => {
-    const { pane, text, enter } = requestBody(req);
+    const { pane, text, enter, expected } = requestBody(req);
     try {
       const target = paneBackend(pane);
       if (!target) return res.status(400).json({ error: 'bad pane id' });
-      await target.send(typeof text === 'string' ? text : '', !!enter, res);
+      if (expected !== undefined && (!isPaneId(pane) || !isTmuxDraftTarget(expected))) {
+        return res.status(400).json({ error: 'bad draft target' });
+      }
+      await target.send(typeof text === 'string' ? text : '', !!enter, res, expected);
       return res.json({ ok: true });
-    } catch (error) { return fail(res, next, error); }
+    } catch (error) {
+      if (error instanceof TmuxDraftTargetChanged) return res.status(409).json({
+        code: 'TMUX_TOPOLOGY_CHANGED', error: 'Terminal changed. Refresh the page and select the terminal again.',
+      });
+      return fail(res, next, error);
+    }
   });
 
   r.post('/input', async (req: Request, res: Response, next: NextFunction) => {

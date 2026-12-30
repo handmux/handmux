@@ -22,6 +22,7 @@ export function useManagementState() {
   const [paneResizePending, setPaneResizePending] = useState(0);
   const [, setPaneMapOpen] = useState(false);
   const [openMapFor, setOpenMapFor] = useState<string | null>(null); // window id whose split map "管理分屏" asked to open
+  const transferringWindowRef = useRef<string | null>(null);
   const windowGeometryRevisionRef = useRef(new Map<string, number>());
   // Pane-width undo is scoped to one open management flow. Map values may briefly be the in-flight
   // layout request so rapid taps share one pre-resize snapshot instead of racing to capture later ratios.
@@ -64,7 +65,7 @@ export function useManagementState() {
     managedPaneWidth, setManagedPaneWidth, managedPaneHeight, setManagedPaneHeight,
     paneLayoutRestoreReady, setPaneLayoutRestoreReady, paneSplitError, setPaneSplitError,
     windowResizePending, setWindowResizePending, paneResizePending, setPaneResizePending,
-    openMapFor, setOpenMapFor, setPaneMapOpen, windowGeometryRevisionRef, savedLayoutsRef, managePaneWindowRef,
+    openMapFor, setOpenMapFor, setPaneMapOpen, transferringWindowRef, windowGeometryRevisionRef, savedLayoutsRef, managePaneWindowRef,
     rexPaneResizeRef, rexPaneManagementReadRef, closePaneManagement, applyGeometry,
   };
 }

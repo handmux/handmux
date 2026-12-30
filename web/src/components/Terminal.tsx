@@ -48,6 +48,7 @@ import { copyText } from '../clipboard.js';
 type TerminalTransportFallback = 'network' | 'unavailable';
 type TerminalInputFailure = 'pane-missing' | 'disconnected';
 const INPUT_ERROR_MESSAGES = new Map([
+  ['TMUX_TOPOLOGY_CHANGED', 'app.windowTargetChanged'],
   ['REX_BAD_INPUT', 'terminal.inputRexBadInput'],
   ['REX_PANE_MISSING', 'terminal.inputRexPaneMissing'],
   ['REX_RESTARTED', 'terminal.inputRexRestarted'],
