@@ -418,6 +418,34 @@ describe('BottomDock', () => {
     expect(downOn(container.querySelector('[data-key="esc"]')).defaultPrevented).toBe(true); // a key
   });
 
+  it.each(['.input-history svg','.dock-handle','.quick-fix-kbd','.quick-cmd-add','[data-key="ctrl"]','[data-key="esc"]'])(
+    'keeps touch clicks available on %s while preventing the subsequent mouse focus change', selector => {
+      render({pane:'%1',onKey:vi.fn(),onText:vi.fn()});
+      const target = container.querySelector(selector);
+      const touch = Object.assign(new MouseEvent('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'});
+      const mouse = new MouseEvent('mousedown',{bubbles:true,cancelable:true});
+      act(() => target.dispatchEvent(touch));
+      expect(touch.defaultPrevented).toBe(false);
+      act(() => target.dispatchEvent(mouse));
+      expect(mouse.defaultPrevented).toBe(true);
+    },
+  );
+
+  it.each([['right','enter',['Right']],['esc','tab',[]]])(
+    'ignores a touch click drifting from %s onto %s without blocking keyboard activation', (origin,end,expected) => {
+      const onKey = vi.fn();
+      render({pane:'%1',onKey,onText:vi.fn()});
+      const key = id => container.querySelector('[data-key="'+id+'"]');
+      const down = Object.assign(new MouseEvent('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'});
+      act(() => key(origin).dispatchEvent(down));
+      fire(key(origin),'pointerup');
+      act(() => key(end).dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1})));
+      expect(onKey.mock.calls.flat()).toEqual(expected);
+      fire(key('enter'),'click');
+      expect(onKey.mock.calls.flat()).toEqual([...expected,'Enter']);
+    },
+  );
+
   it('快捷栏命令 chip 点即发送(打字+回车);ESC 发 Escape 键而非文字', async () => {
     const onKey = vi.fn();
     render({ pane: '%1', agent: 'claude', onAuthFail: vi.fn(), onKey, onText: vi.fn() });

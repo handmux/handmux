@@ -33,6 +33,7 @@ import { clipboardImages } from '../clipboard.js';
 import { UPLOAD_ACCEPT } from '../uploadTypes.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { useDraftInsertion } from '../hooks/useDraftInsertion.js';
+import { useEditorControls } from '../interaction/useEditorControls.js';
 import { isConversationComposerCardPointerTarget } from '../conversationOverlayBoundary.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import {
@@ -221,17 +222,11 @@ function AgentConversationComposer({
     }
     return softKeyboardUp(baseline.fullHeight);
   };
-  const keepComposerFocus = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (desktop && !event.currentTarget.contains(event.target as Node)) return;
-    if (event.target instanceof Element
-      && event.target.closest('input, textarea, [contenteditable]')) return;
-    const keyboardUp = physicalKeyboardUp();
-    if (desktop || keyboardUp !== false) {
-      if (event.cancelable) event.preventDefault();
-      return;
-    }
+  const editorControls = useEditorControls(() => {
+    if (desktop || physicalKeyboardUp() !== false) return true;
     if (document.activeElement === ref.current) ref.current?.blur();
-  };
+    return false;
+  });
   const draftLocked = sending || submitting || pendingCanRetry;
   // Keep the original for retry, but show it only once while the timeline or queue owns it.
   const pendingDisplayed = pendingCanRetry && conversation.localSubmissions?.some(
@@ -523,7 +518,7 @@ function AgentConversationComposer({
     ref.current?.focus({ preventScroll: true });
   };
   return (
-    <div className="chat-composer agent-conversation-composer" onPointerDown={keepComposerFocus}>
+    <div className="chat-composer agent-conversation-composer" {...editorControls}>
       {headerContent}
       <div className="cc-quick quick-bar">
         <div className="quick-scroll">

@@ -32,6 +32,7 @@ import type { AsrMode } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { useDraftInsertion } from '../hooks/useDraftInsertion.js';
+import { useEditorControls } from '../interaction/useEditorControls.js';
 import { useToast } from '../overlays/Toast.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import { t } from '../i18n';
@@ -114,22 +115,6 @@ interface DockGesture {
 //     never page (so hold-repeating ▲/◀ can't get mistaken for a swipe).
 //   • CHAT page — the composer (＋ upload, textarea, ▤/常用, mic, send ↑ — tap = type+Enter, long-press =
 //     填入). The mode defaults from whether a coding agent is live in the pane, and sticks per-pane.
-// Command mode keeps the system keyboard open via the hidden capture. A quick-bar <button> tap would
-// steal focus → the capture blurs → the keyboard collapses. preventDefault on pointer-down keeps focus
-// on the capture; onClick still fires. (Same trick the KeyBar keys use.)
-const keepFocus = (event: ReactPointerEvent<HTMLElement>): void => {
-  if (event.cancelable) event.preventDefault();
-};
-
-// One handler on the whole dock: tapping ANYWHERE inside it (keys, chips, buttons, gaps, the composer's
-// padding) must NOT blur the focused field and drop the phone keyboard — only a tap on a real text field
-// should take focus / move the caret. preventDefault on pointer-down keeps focus where it is; onClick
-// still fires so every button works. Skipping inputs/textarea lets the composer be focused + caret-placed.
-const keepDockFocus = (event: ReactPointerEvent<HTMLElement>): void => {
-  if (event.target instanceof Element
-    && event.target.closest('input, textarea, [contenteditable]')) return;
-  if (event.cancelable) event.preventDefault();
-};
 
 // How far (px) a horizontal drag must travel before releasing commits a page switch. Higher = harder to
 // trigger a swap by accident (was 50).
@@ -146,7 +131,7 @@ const chipTint = (text: string): 'cmd' | 'reply' => {
 // clashes with the pager's tap-vs-swipe gesture): a clean tap fires onTap, holding past CHIP_HOLD_MS fires
 // onHold with a haptic tick. A drag past the 8px gate (the strip scrolling under the finger) cancels both,
 // so a horizontal scroll never triggers the chip. pointerdown preventDefault keeps the focused field (system
-// keyboard / composer) from blurring — the same keepFocus trick the keybar uses. onHold omitted → tap only.
+// keyboard / composer) from blurring. onHold omitted → tap only.
 const CHIP_HOLD_MS = 450;
 interface HoldButtonProps extends Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
@@ -258,6 +243,7 @@ function BottomDock({
   const onKey = (key: string): void => { if (isAccessCurrent(accessOwner)) onKeyProp(key); };
   const onText = (text: string): void => { if (isAccessCurrent(accessOwner)) onTextProp(text); };
   const uploadPickerRef = useRef<typeof accessOwner | null>(null);
+  const editorControls = useEditorControls();
   const [value, setValue] = useTerminalDraft(draftKey);
   const [submitting, setSubmitting] = useState(false);
   const submitInFlightRef = useRef(false);
@@ -1139,7 +1125,7 @@ function BottomDock({
   // 真机 #hud 实测:多行拖光标收键盘时,页面从头到尾收不到任何 pointer 事件、也没有 focusout——
   // 那是 Chrome 原生选择手柄拖拽(浏览器内部),结束时 Chrome 对落点做【原生命中测试】,命中
   // 非可编辑元素(悬浮的麦克风/发送)就直接藏输入法(vv 429→810,textarea 仍聚焦)。事件层
-  // (preventDefault/位移门槛/keepDockFocus)对一个不产生页面事件的手势无从拦截。
+  // (preventDefault/位移门槛/焦点保护)对一个不产生页面事件的手势无从拦截。
   // 唯一能改变原生命中测试结果的开关是 pointer-events:none:多行态按钮退出命中测试
   // (styles.css .multi),任何落点都穿透到 textarea(可编辑)→ 键盘不藏。按钮点按改由药丸容
   // 器在 capture 阶段手动命中按钮矩形,复用原手势逻辑(发送 tap/长按、位移门槛全保留)。
@@ -1191,7 +1177,7 @@ function BottomDock({
 
   return (
     <div className={`bottom-dock${desktopUnified ? ' desktop-unified' : ''}`} data-dock-mode={mode}>
-      <div className="dock-left" ref={dockLeftRef} onPointerDown={keepDockFocus}>
+      <div className="dock-left" ref={dockLeftRef} {...editorControls}>
         {/* ONE morphing handle. At rest it's the two-dot page indicator (filled dot = current page); TAP it
             to flip command ⇄ chat, swipe it (or the dock) sideways to page. Under a VERTICAL drag the two
             dots slide together, widen and fuse into a single bar (--morph) that follows the finger (--drag)
@@ -1234,7 +1220,7 @@ function BottomDock({
                 <div className="quick-scroll">
                   <button type="button" className="quick-fix quick-fix-kbd"
                     aria-pressed={keyboardUp} aria-label={keyboardUp ? t('dock.kbdHide') : t('dock.kbdShow')}
-                    onPointerDown={keepFocus} onClick={toggleKeyboard}>
+                    onClick={toggleKeyboard}>
                     <KeyboardIcon down={keyboardUp} /><span>{keyboardUp ? t('dock.kbdHide') : t('dock.kbdShow')}</span></button>
                   <IdeaButton />
                   {/* Global commands first (grey), then this window's (green). A with-Enter fav shows a
@@ -1251,7 +1237,7 @@ function BottomDock({
                       {favLabel(f)}{f.kind !== 'key' && f.enter && <span className="qc-enter" aria-hidden="true">⏎</span>}</HoldButton>
                   ))}
                   <button type="button" className="quick-cmd quick-cmd-add" aria-label={t('cmd.editTitle')}
-                    onPointerDown={keepFocus} onClick={() => openOverlay(setCmdEditOpen)}><GearIcon /></button>
+                    onClick={() => openOverlay(setCmdEditOpen)}><GearIcon /></button>
                 </div>
               </div>
               <KeyBar onKey={onKey} onText={onText} mods={mods} setMods={setMods} keyHeldRef={keyHeldRef} />

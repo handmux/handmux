@@ -24,13 +24,6 @@ const KEY_ARIA: Partial<Record<CommandKeyId, string>> = {
   space: 'Space', slash: 'Slash', at: 'At', del: 'Backspace',
 };
 
-// In command mode the hidden capture <input> holds the system keyboard open. A <button> tap would move
-// focus to itself → the capture blurs → the keyboard collapses (so you couldn't tap Ctrl then a letter
-// on the system keyboard). preventDefault on pointer-down keeps focus on the capture; onClick still fires.
-const keepFocus = (event: ReactPointerEvent<HTMLButtonElement>): void => {
-  if (event.cancelable) event.preventDefault();
-};
-
 // How long a repeat key (arrow / ⌫) must be held STILL before it commits to auto-repeat. Long enough
 // that brushing an arrow mid-swipe and pausing briefly doesn't fire it (which recalled shell history) —
 // a real swipe moves past the 8px gate well inside this window and cancels the repeat.
@@ -111,7 +104,7 @@ function ModKey({ id, state, setMods }: ModKeyProps) {
   return (
     <button type="button" className={`keybar-key keybar-mod${cls}`} data-key={id} data-state={state}
       aria-pressed={modActive(state)} aria-label={KEY_LABELS[id]}
-      onPointerDown={keepFocus} onClick={onTap}>{KEY_LABELS[id]}</button>
+      onClick={onTap}>{KEY_LABELS[id]}</button>
   );
 }
 
@@ -147,10 +140,9 @@ function Key({ id, dispatch, keyHeldRef }: KeyProps) {
   const label = KEY_LABELS[id];
   if (!REPEAT_KEYS.has(id)) {
     // Fires on CLICK (release), never on touch-down — a left/right page swipe that starts on the key
-    // moves off and cancels the click, so dragging across never triggers it. keepFocus keeps the system
-    // keyboard open (tapping this key mustn't blur the capture input).
+    // moves off and cancels the click. BottomDock keeps the system keyboard open.
     return <button type="button" className="keybar-key" data-key={id} aria-label={KEY_ARIA[id] || label}
-      onPointerDown={keepFocus} onClick={() => dispatch(id)}>{label}</button>;
+      onClick={() => dispatch(id)}>{label}</button>;
   }
   // Held arrow / ⌫ auto-repeats — but a page swipe can start on a key too, so we must NOT fire on
   // touch-down. A HOLD_MS guard disambiguates: hold still past it → the repeater kicks in (first press +

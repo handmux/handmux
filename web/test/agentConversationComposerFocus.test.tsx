@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { t } from '../src/i18n';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
 import { ConversationSendError, type AgentConversationController } from '../src/hooks/useAgentConversation.js';
@@ -217,7 +218,7 @@ describe('AgentConversationComposer mobile focus ownership', () => {
     expect(screen.queryByRole('dialog', { name: '功能面板' })).toBeNull();
   });
 
-  it('preserves the focused composer and normal send while the soft keyboard is physically up', async () => {
+  it.each(['mouse','touch'])('preserves the focused composer and normal %s send while the soft keyboard is physically up', async pointerType => {
     const viewport = installVisualViewport();
     const send = vi.fn(async () => {});
     const { container } = render(<AgentConversationComposer agentId="pi"
@@ -229,14 +230,43 @@ describe('AgentConversationComposer mobile focus ownership', () => {
     viewport.height = 430;
 
     const sendButton = container.querySelector('button.cc-send')!;
-    const sendPointer = pointerDown(sendButton);
+    const sendPointer = Object.assign(new Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType});
+    fireEvent(sendButton,sendPointer);
+    expect(sendPointer.defaultPrevented).toBe(pointerType !== 'touch');
+    if (pointerType === 'touch') expect(fireEvent.mouseDown(sendButton)).toBe(false);
     fireEvent.click(sendButton);
 
-    expect(sendPointer.defaultPrevented).toBe(true);
     expect(blur).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(input);
     await waitFor(() => expect(send).toHaveBeenCalledWith('继续', expect.objectContaining({ queueHint: false })));
+    expect(send).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(input);
+  });
+
+  it('ignores a click that started on the editor and drifted onto Send', async () => {
+    const send = vi.fn(async () => {});
+    const { container } = render(<AgentConversationComposer agentId="example"
+      sessionId="drift" busy={false} conversation={conversation(send)} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input,{target:{value:'keep this'}});
+    const button = container.querySelector('button.cc-send')!;
+    fireEvent(input,Object.assign(new Event('pointerdown',{bubbles:true}),{pointerType:'touch'}));
+    fireEvent.click(button,{detail:1});
+    expect(send).not.toHaveBeenCalled();
+    fireEvent(button,Object.assign(new Event('pointerdown',{bubbles:true}),{pointerType:'touch'}));
+    fireEvent.click(button,{detail:1});
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  });
+
+  it('leaves controls in a separate dialog portal to the dialog while the keyboard is visible', () => {
+    const viewport = installVisualViewport();
+    render(<AgentConversationComposer agentId="example" sessionId="portal" busy={false}
+      conversation={conversation()} actionContent={createPortal(<button>OK</button>,document.body)} />);
+    viewport.height = 430;
+    const button = screen.getByRole('button',{name:'OK'});
+    const touch = Object.assign(new Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'});
+    expect(fireEvent(button,touch)).toBe(true);
+    expect(fireEvent.mouseDown(button)).toBe(true);
   });
 
   it('does not reopen the composer after a conversation hydration repaint', async () => {
