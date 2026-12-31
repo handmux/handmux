@@ -54,6 +54,8 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
           const getObject = obj => { events.push('receiver'); return obj; };
           const getArg = () => { events.push('arg'); return 'a'; };
           const method = () => { events.push('key'); return 'replace'; };
+          const box = { entry: { Type: class { constructor(value) { this.value = value; } } } };
+          const key = 'entry', missing = null;
           const obj = {
             get replace() {
               events.push('getter');
@@ -73,6 +75,8 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
             nested: observe(() => (null)?.replace("a", "b").trim().length),
             missingMethod: observe(() => ({})?.replace?.("a", "b").length),
             grouped: observe(() => ((null)?.replace("a", "b")).length),
+            groupedConstructor: observe(() => new (box?.[key]).Type('ok').value),
+            groupedMember: observe(() => Object.assign({}, { x: (missing?.[key]).length }).x),
             skip: observe(() => getObject(null)?.[method()](getArg()).length),
             invoke: observe(() => getObject(obj)?.[method()](getArg()).length),
             tracked: observe(() => tracked?.replace().length),
@@ -195,6 +199,7 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       expect(results.static.chains).toEqual({
         empty: 'undefined', present: '3', returnsUndefined: 'TypeError', nested: 'undefined',
         missingMethod: 'undefined', grouped: 'TypeError', skip: 'undefined', invoke: '1', tracked: '2',
+        groupedConstructor: 'ok', groupedMember: 'TypeError',
         events: ['receiver', 'receiver', 'key', 'getter', 'arg', 'bound', 'replace'],
       });
       expect(results.browser.chains).toEqual(results.static.chains);

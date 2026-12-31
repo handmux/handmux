@@ -253,6 +253,21 @@ describe('proxy optional chains, compared to native JavaScript', () => {
     }
   });
 
+  it.each([
+    'new (obj?.[key]).Type(trace.push("arg")).value',
+    'Object.assign({}, { x: (obj?.[key]).length }).x',
+    'Object.assign({}, { x: (obj?.[key]).read(trace.push("arg")) }).x',
+  ])('ends a grouped chain before an outer member in %s', (expression) => {
+    for (const obj of ['{ get entry() { trace.push("getter"); return entry; } }', 'null', '{}']) {
+      compare(expression, `
+        function entry(a, b) {}
+        entry.Type = class { constructor(value) { this.value = value; } };
+        entry.read = function (arg) { trace.push(this === entry); return arg; };
+        const obj = ${obj}, key = "entry";
+      `);
+    }
+  });
+
   it('preserves automatic semicolon insertion before a chain', () => {
     compare('trace.length', 'const obj = null; trace.push("first")\nobj?.replace(trace.push("arg")).length;');
   });

@@ -106,9 +106,12 @@ export function installHammerheadOptionalChainCompat(): void {
     run(chain, parent) {
       const steps: Step[] = [];
       let next = chain;
-      if (parent.callee === chain || parent.tag === chain) {
-        // esotope otherwise prints (a?.b)(arg) as a?.b(arg) when a surrounding
-        // node is regenerated. One expression forces parentheses, not a comma.
+      // When regenerating an ancestor, esotope can extend (a?.b).c or
+      // (a?.b)(arg) past the chain boundary, even producing invalid new a?.b.c().
+      // A single expression forces parentheses without a comma operator.
+      if (parent.object === chain) {
+        parent.object = builder.createSequenceExpression([chain]);
+      } else if (parent.callee === chain || parent.tag === chain) {
         const grouped = builder.createSequenceExpression([chain]);
         if (parent.tag === chain) parent.tag = grouped;
         else parent.callee = grouped;
