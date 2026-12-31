@@ -663,19 +663,29 @@ describe('renameSession (integration)', () => {
 async function windowOwner(name) {
   const { stdout } = await execFile('tmux', ['display-message', '-p', '-t', '=' + name + ':', '#{session_id} #{pid}:#{start_time}']);
   const [id, epoch] = stdout.trim().split(' ');
+  expect(isSessionId(id)).toBe(true);
   return { name, id, epoch };
+}
+
+// tmux 3.3a stores a literal backslash before $test. Use the actual name
+// from the creation receipt, just as Handmux does from the live roster.
+async function createWindowOwner(name) {
+  const { stdout } = await execFile('tmux', [
+    'new-session', '-d', '-s', name, '-P', '-F', '#{session_id}\t#{pid}:#{start_time}\t#{session_name}',
+  ]);
+  const [id, epoch, storedName] = stdout.trimEnd().split('\t');
+  expect(isSessionId(id)).toBe(true);
+  return { id, epoch, name: storedName };
 }
 
 describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
   it('transfers a live split before an anchor or after the last window with both sessions guarded', async () => {
     if (!hasTmux) return;
-    const sourceName = SES + "_from";
-    const targetName = SES + "_to ' $test";
-    await execFile('tmux', ['new-session', '-d', '-s', sourceName]);
-    await execFile('tmux', ['new-session', '-d', '-s', targetName]);
+    const source = await createWindowOwner(SES + '_from');
+    let target;
     try {
-      const source = await windowOwner(sourceName);
-      const target = await windowOwner(targetName);
+      target = await createWindowOwner(SES + "_to ' $test");
+      expect((await listSessions()).find(row => row.id === target.id)?.name).toBe(target.name);
       const [{id}] = await listWindows(source.id);
       const [{id: before}] = await listWindows(target.id);
       await execFile('tmux', ['split-window', '-d', '-t', id]);
@@ -699,7 +709,7 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
       expect(windows.find(w => w.active).id).toBe(before);
       expect((await listSessions()).some(row => row.id === source.id)).toBe(false);
     } finally {
-      for (const name of [sourceName, targetName]) await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+      for (const owner of [source, target]) if (owner) await execFile('tmux', ['kill-session', '-t', owner.id]).catch(() => {});
     }
   });
 
@@ -797,10 +807,9 @@ describe('swapWindows (integration)', () => {
 
   it('guards session generation and ordered adjacency across gaps in window indices', async () => {
     if (!hasTmux) return;
-    const name = SES + "_swap ' $test";
-    await execFile('tmux', ['new-session', '-d', '-s', name]);
+    const owner = await createWindowOwner(SES + "_swap ' $test");
     try {
-      const owner = await windowOwner(name);
+      expect((await listSessions()).find(row => row.id === owner.id)?.name).toBe(owner.name);
       for (const index of [20, 30]) await execFile('tmux', ['new-window', '-d', '-t', owner.id + ':' + index]);
       const [{id: a}, {id: b}, {id: c}] = await listWindows(owner.id);
       expect(await swapWindows(a, b, { ...owner, epoch: '1:1' })).toBe('stale');
@@ -812,7 +821,7 @@ describe('swapWindows (integration)', () => {
       expect(await swapWindows(a, c, owner)).toBe('swapped');
       expect((await listWindows(owner.id)).map(w => w.id)).toEqual([b, c, a]);
     } finally {
-      await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+      await execFile('tmux', ['kill-session', '-t', owner.id]).catch(() => {});
     }
   });
 
