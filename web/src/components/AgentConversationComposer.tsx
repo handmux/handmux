@@ -226,7 +226,7 @@ function AgentConversationComposer({
     if (desktop || physicalKeyboardUp() !== false) return true;
     if (document.activeElement === ref.current) ref.current?.blur();
     return false;
-  });
+  }, { protectPortalBackdrop: !desktop });
   const draftLocked = sending || submitting || pendingCanRetry;
   // Keep the original for retry, but show it only once while the timeline or queue owns it.
   const pendingDisplayed = pendingCanRetry && conversation.localSubmissions?.some(

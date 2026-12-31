@@ -5,16 +5,20 @@ function buttonAt(event: MouseEvent<HTMLElement>) {
   return event.target.closest('button');
 }
 
-export function useEditorControls(keepFocus?: () => boolean) {
+export function useEditorControls(keepFocus?: () => boolean, { protectPortalBackdrop = false } = {}) {
   const touchStart = useRef<HTMLButtonElement | null>();
   const onDown = (event: MouseEvent<HTMLElement>) => {
     const button = buttonAt(event);
-    if (button === undefined) return; // A portalled dialog owns its own focus.
+    // A mobile backdrop keeps the previous focus owner. Controls and the
+    // dialog itself handle their own focus, including during keyboard resize.
+    const portal = button === undefined;
+    if (portal && (!protectPortalBackdrop || !(event.target instanceof Element)
+      || event.target.closest('button, a[href], select, label, [role="button"], [role="dialog"], [role="alertdialog"]'))) return;
     if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return;
     if (keepFocus && !keepFocus()) return;
-    // WebKit drops a button's click if touch pointerdown is cancelled. Prevent
+    // WebKit drops the click if touch pointerdown is cancelled. Prevent
     // focus transfer on the following mousedown without dispatching any action.
-    if ('pointerType' in event && event.pointerType === 'touch' && button) return;
+    if ('pointerType' in event && event.pointerType === 'touch' && (button || portal)) return;
     if (event.cancelable) event.preventDefault();
   };
   return {

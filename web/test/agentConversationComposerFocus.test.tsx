@@ -258,15 +258,24 @@ describe('AgentConversationComposer mobile focus ownership', () => {
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
   });
 
-  it('leaves controls in a separate dialog portal to the dialog while the keyboard is visible', () => {
+  it.each([false,true])('keeps portal controls independent and protects mobile backdrop focus (desktop %s)', desktop => {
     const viewport = installVisualViewport();
-    render(<AgentConversationComposer agentId="example" sessionId="portal" busy={false}
-      conversation={conversation()} actionContent={createPortal(<button>OK</button>,document.body)} />);
+    render(<AgentConversationComposer agentId="example" sessionId="portal" busy={false} desktop={desktop}
+      conversation={conversation()} actionContent={createPortal(<>
+        <div data-testid="backdrop" />
+        <button>OK</button>
+        <textarea aria-label="Edit" />
+      </>,document.body)} />);
     viewport.height = 430;
-    const button = screen.getByRole('button',{name:'OK'});
-    const touch = Object.assign(new Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'});
-    expect(fireEvent(button,touch)).toBe(true);
-    expect(fireEvent.mouseDown(button)).toBe(true);
+    const touch = () => Object.assign(new Event('pointerdown',{bubbles:true,cancelable:true}),{pointerType:'touch'});
+    for (const control of [screen.getByRole('button',{name:'OK'}),screen.getByRole('textbox',{name:'Edit'})]) {
+      expect(fireEvent(control,touch())).toBe(true);
+      expect(fireEvent.mouseDown(control)).toBe(true);
+    }
+    const backdrop = screen.getByTestId('backdrop');
+    expect(pointerDown(backdrop).defaultPrevented).toBe(!desktop);
+    expect(fireEvent(backdrop,touch())).toBe(true);
+    expect(fireEvent.mouseDown(backdrop)).toBe(desktop);
   });
 
   it('does not reopen the composer after a conversation hydration repaint', async () => {
