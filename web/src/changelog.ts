@@ -19,6 +19,50 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.43.0',
+    date: '2026-12-31',
+    highlight: {
+      zh: '桌面多窗格、跨会话移动窗口和五款主题',
+      en: 'Desktop panes, movable windows and five themes',
+    },
+    items: {
+      zh: [
+        '电脑上可以并排看终端和对话。拖动分隔线调整主机分屏，双击均分。每个终端窗格有独立草稿，按 Shift+Enter 打开，按 Esc 收起。',
+        '项目和终端会话放在同一个侧栏，分组可分别收起。宽屏上可固定左栏，在右边打开 Git、文件或网页，拖动调整两侧宽度。',
+        '手机和平板一次看一个窗格。iPad 宽屏可并排打开工具，外接键盘按 ⌘Enter 发送草稿或对话。「设置 → 通用 → 设备模式」可手动切换布局。',
+        '在窗口菜单点「移动到」，可在同一 tmux 或同一 Rex 实例的会话之间移动整个窗口。分屏和进程都保留，电脑上也能拖动窗口。',
+        '「设置 → 通用 → 外观主题」新增石墨深色和纯净浅色。五款主题都能应用到侧栏、对话、终端和工具。终端可单独保留经典深色。',
+        '从输入区的快捷栏打开「想法」。项目内共享一份，终端会话按窗口保存。整行快捷操作可以左右滑动。',
+        '支持的安装版可显示待处理和未读结果角标。分享的文字和链接可填入草稿或存为想法。文件会先上传到主机，再插入路径，也可逐个上传到指定目录。',
+        '点历史命令正文只填入草稿，点「执行」才运行。持续授权或授权范围不明时会再次确认。',
+        '修复部分移动浏览器轻点发送、历史或键盘按钮无响应，以及手指稍移误触相邻按键的问题。',
+        '修复存储空间不足时编辑终端草稿会报错，或命令已经发出却提示发送结果不明的问题。',
+        '修复终端收到异常数据时，实时输出可能无法及时恢复的问题。',
+        '修复代理预览部分网页时，展开内容后页面变空白的问题。',
+        '修复放大图片后慢慢拖动会误触长按菜单的问题。',
+        '修复 Codex 压缩上下文时按钮提前恢复的问题。',
+        '升级后请刷新已打开的页面，再调整 tmux 窗口顺序。',
+      ],
+      en: [
+        'View terminals and chats side by side on desktop. Drag a divider to resize panes on the host or double-click to split evenly. Each terminal pane has its own draft. Press Shift+Enter to open it and Esc to tuck it away.',
+        'Projects and terminal sessions share a sidebar with collapsible groups. On wide screens, pin it on the left and open Git, files or a web page on the right. Drag either edge to resize.',
+        'Phones and tablets show one pane at a time. On iPad, open tools alongside your work and press ⌘Enter on a keyboard to send a draft or chat message. Override detection in Settings → General → Device mode.',
+        'Choose Move to in the window menu to move a window between sessions on the same tmux or Rex server. Panes and processes keep running. On desktop you can also drag the window.',
+        'Graphite Dark and Pure Light join the three warm themes in Settings → General → Appearance. All five cover navigation, chats, terminals and tools. Terminals can keep Classic Dark.',
+        'Open Ideas from the shortcut bar. Each project has one list, and each terminal session window has its own. Swipe across the whole bar to reach more actions.',
+        'Supported installed apps can show a badge for pending work and unread results. Share text or links to a draft or idea. Files are uploaded to your host before their paths are inserted. You can also upload them to a folder one at a time.',
+        'Selecting a command from history fills the draft. Choose Run to execute it. Approvals that last beyond one action or have an unknown scope require confirmation.',
+        'Fixed missed taps on Send, History and the keyboard toggle, and accidental presses on adjacent keys in some mobile browsers.',
+        'Fixed draft editing errors and misleading delivery warnings after a successful terminal send when browser storage was full.',
+        'Fixed delayed reconnection after a terminal received malformed data.',
+        'Fixed some pages going blank when expanding content in proxy previews.',
+        'Fixed slow drags triggering the long-press menu on zoomed images.',
+        'Fixed the Codex context compaction button becoming available too soon.',
+        'After upgrading, refresh open pages before reordering tmux windows.',
+      ],
+    },
+  },
+  {
     version: '0.42.0',
     date: '2026-12-23',
     highlight: {
