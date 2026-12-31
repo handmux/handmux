@@ -98,6 +98,7 @@ describe('proxy optional chains, compared to native JavaScript', () => {
     'text?.replace("a", "b").trim().length',
     'text?.replace?.("a", "b").length',
     '(text?.replace("a", "b")).length',
+    '(text?.replace(/a/g, "x")).replace(trace.push("arg"), "y")',
     'text?.replace("a", "b").replace("b", "c").length',
   ])('preserves the exact chain boundary in %s', (expression) => {
     for (const text of ['undefined', 'null', '" aa "', '""']) {
@@ -111,6 +112,8 @@ describe('proxy optional chains, compared to native JavaScript', () => {
     'getObject()?.replace(getArg(), "b").length',
     'getObject()?.replace?.(getArg(), "b").length',
     'getObject()?.[getKey()]?.(getArg()).length',
+    '(getObject()?.valueOf()).replace(getArg(), "b").length',
+    '(getObject()?.valueOf())[getKey()](getArg()).length',
   ])('evaluates the receiver, key, getter and arguments in order in %s', (expression) => {
     for (const receiver of [
       'undefined',

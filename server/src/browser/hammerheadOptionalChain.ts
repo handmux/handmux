@@ -99,6 +99,19 @@ export function installHammerheadOptionalChainCompat(): void {
   for (const transformer of [...calls, ...getters]) {
     const original = transformer.condition;
     transformer.condition = (node, parent) => !native.has(node.callee || node) && original(node, parent);
+    if (transformer.name !== 'method-call') continue;
+    // In (a?.b).replace(arg()), the outer call is outside the chain and
+    // Hammerhead visits it first. Adapt only its receiver so a failed method
+    // lookup throws before arg() runs, while DOM calls still use the proxy.
+    const run = transformer.run;
+    transformer.run = (node, ...args) => {
+      const member = node.callee;
+      if (member?.object?.type !== 'ChainExpression') return run(node, ...args);
+      const owner = member.object;
+      const wrapper = builder.createSimpleCallExpression(adapt, [owner, builder.createSimpleLiteral('m')]);
+      replace(owner, wrapper, member, 'object');
+      return null;
+    };
   }
   map.set('ChainExpression', [{
     name: helper,

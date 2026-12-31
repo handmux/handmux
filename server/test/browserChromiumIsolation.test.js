@@ -77,6 +77,7 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
             grouped: observe(() => ((null)?.replace("a", "b")).length),
             groupedConstructor: observe(() => new (box?.[key]).Type('ok').value),
             groupedMember: observe(() => Object.assign({}, { x: (missing?.[key]).length }).x),
+            groupedCall: observe(() => (missing?.replace(/a/g, "x")).replace(getArg(), "y")),
             skip: observe(() => getObject(null)?.[method()](getArg()).length),
             invoke: observe(() => getObject(obj)?.[method()](getArg()).length),
             tracked: observe(() => tracked?.replace().length),
@@ -90,11 +91,19 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
             const assign = 'assign';
             location?.[assign]?.(origin + '/#second');
             result.assigned = window?.['location']?.href;
+            (window?.location).replace(origin + '/#third');
+            result.groupedReplaced = window.location.href;
+            (window?.location)[assign](origin + '/#fourth');
+            result.groupedAssigned = window.location.href;
             result.delivered = await new Promise(resolve => {
+              const received = {};
               window.addEventListener('message', e => {
-                if (e.data === 'optional-message') resolve(e.origin);
+                if (e.data === 'optional-message') received.optional = e.origin;
+                if (e.data === 'grouped-message') received.grouped = e.origin;
+                if (received.optional && received.grouped) resolve(received);
               });
               window?.postMessage('optional-message', origin);
+              (window?.self).postMessage('grouped-message', origin);
               setTimeout(() => resolve('not received'), 1500);
             });
           }
@@ -199,13 +208,15 @@ describe.skipIf(process.env.HANDMUX_CHROMIUM_ISOLATION !== '1')('real Chromium p
       expect(results.static.chains).toEqual({
         empty: 'undefined', present: '3', returnsUndefined: 'TypeError', nested: 'undefined',
         missingMethod: 'undefined', grouped: 'TypeError', skip: 'undefined', invoke: '1', tracked: '2',
-        groupedConstructor: 'ok', groupedMember: 'TypeError',
+        groupedConstructor: 'ok', groupedMember: 'TypeError', groupedCall: 'TypeError',
         events: ['receiver', 'receiver', 'key', 'getter', 'arg', 'bound', 'replace'],
       });
       expect(results.browser.chains).toEqual(results.static.chains);
       expect(results.browser.replaced).toBe(`${targetOrigin}/#first`);
       expect(results.browser.assigned).toBe(`${targetOrigin}/#second`);
-      expect(results.browser.delivered).toBe(targetOrigin);
+      expect(results.browser.groupedReplaced).toBe(`${targetOrigin}/#third`);
+      expect(results.browser.groupedAssigned).toBe(`${targetOrigin}/#fourth`);
+      expect(results.browser.delivered).toEqual({ optional: targetOrigin, grouped: targetOrigin });
       expect(authorizedCalls).toBe(0);
       expect(apiAttempts.some((attempt) => attempt.origin === 'null')).toBe(true);
       expect(apiAttempts.some((attempt) => attempt.origin === proxyOrigin)).toBe(true);
