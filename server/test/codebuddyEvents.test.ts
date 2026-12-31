@@ -281,7 +281,7 @@ describe('CodeBuddy pane activity against an answered permission gate', () => {
   it('answers working only when the transcript proves it, and leaves every other row alone', () => {
     const home = fixtureRoot();
     // Two panes, two sessions: one whose granted tool has already produced a result, one whose tool has not.
-    const answered = transcript(home, 'Users-admin-jly_gh-handmux_private', 'answered', GATE_AT + 500);
+    const answered = transcript(home, 'home-user-projects-example_app', 'answered', GATE_AT + 500);
     const stillPending = transcript(home, 'private-tmp-cb-sim', 'pending', GATE_AT - 1_000);
     const stateFile = path.join(home, 'codebuddy-state.json');
     writeStateFile(stateFile, {

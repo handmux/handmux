@@ -118,7 +118,7 @@ function transcriptFor(
   const cwd = registry?.cwd;
   if (typeof sessionId !== 'string' || !sessionId) return null;
   // CodeBuddy names a project directory after the cwd with the separating slashes replaced by dashes
-  // (verified: /home/user/x → Users-admin-x, /private/tmp/cb-sim → private-tmp-cb-sim). It is only a
+  // (/home/user/x → home-user-x, /private/tmp/cb-sim → private-tmp-cb-sim). It is only a
   // shortcut past the scan — the session UUID is what actually names the file, so a miss costs nothing.
   if (typeof cwd === 'string' && cwd) {
     const direct = path.join(projects, cwd.replace(/^\//, '').replace(/\//g, '-'), `${sessionId}.jsonl`);

@@ -50,7 +50,7 @@ function conversationLines(): string[] {
     line({
       id: 'c1', timestamp: 1_200, type: 'function_call', callId: 'call_1', name: 'Edit', sessionId: SESSION,
       arguments: JSON.stringify({
-        file_path: '/home/user/jly_gh/handmux_private/server/src/agents/codebuddy.ts',
+        file_path: '/home/user/projects/example_app/server/src/agents/codebuddy.ts',
         old_string: 'const a = 1;',
         new_string: 'const a = 2;\nconst b = 3;',
       }),
@@ -72,7 +72,7 @@ function conversationLines(): string[] {
 
 function projectFile(contents: string[] = conversationLines()): { root: string; file: string } {
   const root = codebuddyProjectsDir(directory());
-  const file = path.join(root, 'Users-admin-jly_gh-handmux_private', `${SESSION}.jsonl`);
+  const file = path.join(root, 'home-user-projects-example_app', `${SESSION}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, contents.join('\n') + '\n');
   return { root, file };
@@ -150,8 +150,8 @@ describe('CodeBuddy Conversation adapter', () => {
       kind: 'diff', summary: '+2 -1', patch: '-const a = 1;\n+const a = 2;\n+const b = 3;',
     });
     // The shared safety layer collapses the home directory out of a path before it leaves the server.
-    expect((page.items[4] as { path?: string }).path).toBe('~/jly_gh/handmux_private/server/src/agents/codebuddy.ts');
-    expect(JSON.stringify(page.items[4])).not.toMatch(/\/Users\/admin/);
+    expect((page.items[4] as { path?: string }).path).toBe('~/projects/example_app/server/src/agents/codebuddy.ts');
+    expect(JSON.stringify(page.items[4])).not.toContain('/home/user/');
     expect(page.items[5]).toMatchObject({ kind: 'compaction', summary: '早先的对话…' });
     // The reasoning record carries a raw chain of thought; nothing of it may reach the phone.
     expect(JSON.stringify(page.items)).not.toMatch(/RAW 私密推理/);
