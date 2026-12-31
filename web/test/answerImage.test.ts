@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import DOMPurify, { type Config } from 'dompurify';
 import { domToCanvas } from 'modern-screenshot';
 import { exportAnswerImage, imagePages, PAGE_OVERHEAD } from '../src/answerImage.js';
 
@@ -75,6 +76,24 @@ describe('answer image', () => {
       prompt: '<b>my question</b>', signal: new AbortController().signal,
     })).rejects.toThrow('canvas failed');
     expect(document.querySelector('.answer-image-page')).toBeNull();
+  });
+
+  it('rejects the export if the sanitizer cannot produce a safe fragment', async () => {
+    const clean = DOMPurify.sanitize;
+    const purifier: { sanitize(input: string | Node, config?: Config): string | null } = DOMPurify;
+    const spy = vi.spyOn(purifier, 'sanitize').mockImplementation((input, config) =>
+      config?.RETURN_DOM_FRAGMENT ? null : clean(input, config));
+    try {
+      await expect(exportAnswerImage({
+        text: '**answer**', prompt: 'question', signal: new AbortController().signal,
+      })).rejects.toThrow('Empty answer');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('does not export the question alone when all answer content was hidden', async () => {
+    await expect(exportAnswerImage({
+      text: '<p hidden>private</p>', prompt: 'question', signal: new AbortController().signal,
+    })).rejects.toThrow('Empty answer');
   });
 
   it('rejects an undrawn canvas and releases its memory', async () => {

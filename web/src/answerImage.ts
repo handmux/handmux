@@ -128,6 +128,8 @@ function answerBody(text: string, prompt?: string) {
     ALLOWED_ATTR: ['start', 'colspan', 'rowspan', 'class', 'checked', 'data-md-source', 'data-md-math', 'data-chat-mermaid'],
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true,
   });
+  // Check the answer before adding the optional question. Checkboxes and rules can stand alone.
+  if (!content || (!content.textContent?.trim() && !content.querySelector('input, hr'))) throw new Error('Empty answer');
   body.append(content);
   for (const node of body.querySelectorAll('[class]')) {
     if (!node.matches('pre > code') || !/^language-[\w+#-]+$/.test(node.className)) node.removeAttribute('class');
