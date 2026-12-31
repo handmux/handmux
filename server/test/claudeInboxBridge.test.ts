@@ -35,6 +35,10 @@ function root(): string {
   return value;
 }
 
+function eventFileName(sequence: number): string {
+  return `event-${String(sequence).padStart(16, '0')}-100.json`;
+}
+
 function writeEvent({
   eventDirectory,
   sequence,
@@ -53,10 +57,7 @@ function writeEvent({
   paneId?: string;
 }): void {
   fs.mkdirSync(eventDirectory, { recursive: true });
-  fs.writeFileSync(path.join(
-    eventDirectory,
-    `event-${String(sequence).padStart(16, '0')}-100.json`,
-  ), JSON.stringify({
+  fs.writeFileSync(path.join(eventDirectory, eventFileName(sequence)), JSON.stringify({
     version: 1,
     type: 'event',
     eventId: `claude-hook-${sequence}`,
@@ -235,13 +236,16 @@ describe('Claude Hook → LocalAgentBridge → Inbox vertical slice', () => {
       // The old ACK is deliberately held. Establish that its source is still queued before
       // releasing it; after release, the replacement event may be acknowledged immediately.
       await vi.waitFor(() => expect(sourceFiles().length).toBeGreaterThanOrEqual(1));
+      if (replacement === 'session') expect(sourceFiles()).toContain(eventFileName(1));
       release();
       await vi.waitFor(() => expect(sourceFiles().length).toBeLessThanOrEqual(1));
       await vi.waitFor(() => expect(runtime.inbox.read().terminalNotifications.at(-1)?.sessionId).toBe('new-session'));
       expect(runtime.inbox.read().terminalNotifications).toHaveLength(replacement === 'session' ? 2 : 1);
       if (replacement === 'session') {
-        // The old completion was truly delivered before the switch. Keep it, then deduplicate its
-        // retained source only after that session legitimately resumes with a newer working state.
+        // The notification can precede the connector's ACK. Switching back too early would
+        // leave the new session's source queued until that session resumes.
+        await vi.waitFor(() => expect(sourceFiles()).not.toContain(eventFileName(2)));
+        // Resuming the old session must drain any retained source without a second notification.
         writeState(hookStateFile, 3, 'old-session', 'prompt', {}, current);
         await connector.reconcile();
         await vi.waitFor(() => expect(sourceFiles()).toEqual([]));
