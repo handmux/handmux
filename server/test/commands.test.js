@@ -670,8 +670,9 @@ async function windowOwner(name) {
 // tmux 3.3a stores a literal backslash before $test. Use the actual name
 // from the creation receipt, just as Handmux does from the live roster.
 async function createWindowOwner(name) {
+  // Without -u a client with no UTF-8 locale changes the tab separators to underscores.
   const { stdout } = await execFile('tmux', [
-    'new-session', '-d', '-s', name, '-P', '-F', '#{session_id}\t#{pid}:#{start_time}\t#{session_name}',
+    '-u', 'new-session', '-d', '-s', name, '-P', '-F', '#{session_id}\t#{pid}:#{start_time}\t#{session_name}',
   ]);
   const [id, epoch, storedName] = stdout.trimEnd().split('\t');
   expect(isSessionId(id)).toBe(true);
