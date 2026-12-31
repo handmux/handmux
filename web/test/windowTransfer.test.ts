@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { executeTransfer, movedPaneAddress } from '../src/features/terminal/executeWindowTransfer.js';
-import { getIdeas, setIdeas, getLastPane, remember, pushRecent, getRecent } from '../src/storage.js';
+import {
+  getIdeas, setIdeas, getLastPane, remember, pushRecent, getRecent,
+  addGitDir, addGitRepos, getGitDirs, getGitRepos, getBrowseDir, setBrowseDir, getPreviewDir, setPreviewDir,
+  getDockMode, setDockMode, getPaneBase, setPaneBase, getInboxSeen, markInboxSeen,
+} from '../src/storage.js';
+import { cmdScope, loadFavs, saveFavs } from '../src/favStore.js';
 import { tmuxIdeaKey, windowIdeaKey } from '../src/features/ideas/windowIdentity.js';
 import type { TmuxSessionTopology } from '../src/api.js';
 
@@ -15,7 +20,7 @@ const draft = (s:string,w:string,p:string,epoch:string|null=source.epoch) =>
   'tw_terminal_draft:'+JSON.stringify([JSON.stringify(epoch ? [s,w,epoch] : [s,w]),p]);
 const mockRead = (start:TmuxSessionTopology[],end:TmuxSessionTopology[]) =>
   vi.fn().mockResolvedValueOnce(start).mockResolvedValueOnce(end);
-afterEach(()=>localStorage.clear());
+afterEach(()=>{ vi.restoreAllMocks(); localStorage.clear(); });
 
 it.each([true,false])('isolates same-name ideas when moving an older window, notes present = %s', async notes=>{
   if(notes)setIdeas('src','dev',idea);
@@ -73,6 +78,110 @@ it('verifies a lost response once and keeps Rex block identity across session ad
   expect(localStorage.getItem(draft(b.id,moved.id,q,null))).toBe('draft');
   expect(getIdeas(b.name,windowIdeaKey(moved))).toEqual(idea);
 });
+
+function rexWindow(owner: string) {
+  const session = { id: 'rex:s:host:' + owner, name: owner, backend: 'rex' as const };
+  const id = 'rex:w:host:' + owner + ':win';
+  const pane = 'rex:p:host:' + owner + ':win:editor';
+  const shell = 'rex:p:host:' + owner + ':win:shell';
+  return { session, id, pane, shell, window: { ...win, id, panes: 2, paneList: [{ id: pane }, { id: shell }] } };
+}
+const original = rexWindow('one'), destination = rexWindow('two');
+function moveRex(from = original, to = destination) {
+  const roster = (owner: typeof original) => [from, to].map(row => ({
+    session: row.session, windows: owner === row ? [row.window] : [],
+  }));
+  return executeTransfer(from.session, to.session, from.window, undefined, true,
+    mockRead(roster(from), roster(to)), vi.fn().mockResolvedValue(to.id));
+}
+const commands = [{ kind: 'cmd' as const, text: 'ls', enter: true }, { kind: 'cmd' as const, text: 'ls', enter: false }];
+
+it('moves local Rex window and pane preferences in both directions, leaving unrelated contexts alone', async () => {
+  const sibling = 'rex:w:host:two:other';
+  saveFavs('command', [commands[0]!]);
+  saveFavs(cmdScope(original.id), commands);
+  setDockMode(original.pane, 'agent');
+  setDockMode(original.shell, 'command');
+  setPaneBase(original.shell, '/work');
+  addGitRepos(original.id, ['/first', '/second']);
+  addGitDir(original.id, '/repos');
+  setBrowseDir(original.id, '/docs');
+  setBrowseDir(sibling, '/elsewhere');
+  setPreviewDir(original.id, '/dist');
+  markInboxSeen(original.pane, 123);
+
+  expect((await moveRex()).localFailed).toBe(false);
+  expect(getDockMode(destination.pane)).toBe('agent');
+  expect(getDockMode(destination.shell)).toBe('command');
+  expect(getPaneBase(destination.shell)).toBe('/work');
+  expect(getGitRepos(destination.id)).toEqual(['/first', '/second']);
+  expect(getGitDirs(destination.id)).toEqual(['/repos']);
+  expect(getBrowseDir(destination.id)).toBe('/docs');
+  expect(getPreviewDir(destination.id)).toBe('/dist');
+  expect(loadFavs(cmdScope(destination.id))).toEqual(commands);
+  expect(getInboxSeen()).toEqual({ [original.pane]: 123 });
+  expect(loadFavs(cmdScope(original.id))).toEqual([]);
+
+  setDockMode(destination.shell, 'agent');
+  setBrowseDir(destination.id, '/updated');
+  saveFavs(cmdScope(destination.id), []);
+  expect((await moveRex(destination, original)).localFailed).toBe(false);
+  expect(getDockMode(original.shell)).toBe('agent');
+  expect(getBrowseDir(original.id)).toBe('/updated');
+  expect(loadFavs(cmdScope(original.id))).toEqual([]);
+  expect(getBrowseDir(sibling)).toBe('/elsewhere');
+  expect(loadFavs('command')).toEqual([commands[0]]);
+});
+
+it('preserves legacy window shortcuts and never resurrects v6 after the user emptied v7', async () => {
+  localStorage.setItem('hm_favs6_' + cmdScope(original.id), JSON.stringify([{ text: 'ls', enter: true }]));
+  expect((await moveRex()).localFailed).toBe(false);
+  expect(loadFavs(cmdScope(destination.id))).toEqual([commands[0]]);
+  saveFavs(cmdScope(destination.id), []);
+  expect((await moveRex(destination, original)).localFailed).toBe(false);
+  expect(loadFavs(cmdScope(destination.id))).toEqual([]);
+  expect(localStorage.getItem('hm_favs7_' + cmdScope(original.id))).toBe('[]');
+});
+
+it('retains conflicting preferences and still moves unrelated settings and drafts', async () => {
+  setBrowseDir(original.id, '/a');
+  setBrowseDir(destination.id, '/b');
+  setPreviewDir(original.id, '/dist');
+  setDockMode(original.shell, 'command');
+  setDockMode(destination.shell, 'agent');
+  setDockMode(original.pane, 'agent');
+  saveFavs(cmdScope(original.id), commands);
+  saveFavs(cmdScope(destination.id), []);
+  localStorage.setItem(draft(original.session.id, original.id, original.pane, null), 'note');
+  expect((await moveRex()).localFailed).toBe(true);
+  expect(getBrowseDir(original.id)).toBe('/a');
+  expect(getBrowseDir(destination.id)).toBe('/b');
+  expect(getPreviewDir(destination.id)).toBe('/dist');
+  expect(getDockMode(original.shell)).toBe('command');
+  expect(getDockMode(destination.shell)).toBe('agent');
+  expect(getDockMode(destination.pane)).toBe('agent');
+  expect(loadFavs(cmdScope(original.id))).toEqual(commands);
+  expect(loadFavs(cmdScope(destination.id))).toEqual([]);
+  expect(localStorage.getItem(draft(destination.session.id, destination.id, destination.pane, null))).toBe('note');
+});
+
+it('keeps source commands when saving at the new Rex address fails', async () => {
+  saveFavs(cmdScope(original.id), commands);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); });
+  expect((await moveRex()).localFailed).toBe(true);
+  expect(loadFavs(cmdScope(original.id))).toEqual(commands);
+  expect(loadFavs(cmdScope(destination.id))).toEqual([]);
+});
+
+it('leaves window preferences in place when tmux keeps its runtime IDs', async () => {
+  saveFavs(cmdScope(win.id), commands);
+  setDockMode('%5', 'agent');
+  const result = await executeTransfer(source, target, win, undefined, true, mockRead(first, final), vi.fn().mockResolvedValue(win.id));
+  expect(result.localFailed).toBe(false);
+  expect(loadFavs(cmdScope(win.id))).toEqual(commands);
+  expect(getDockMode('%5')).toBe('agent');
+});
+
 it('does not migrate anything if a lost response cannot be verified', async()=>{
   const send=vi.fn().mockRejectedValue(new Error('timeout'));
   setIdeas('src','dev',idea);

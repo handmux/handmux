@@ -311,7 +311,8 @@ function readStoredPlainMap(key: string): { raw: string; value: PlainMap } | nul
   } catch { return null; }
 }
 
-function remapMapKey(key: string, keyMapping: StringMap, valueMapping: StringMap = {}): void {
+function remapMapKey(key: string, keyMapping: StringMap, valueMapping: StringMap = {},
+  onConflict?: () => void): void {
   const stored = readStoredPlainMap(key);
   if (!stored) return;
   const current = stored.value;
@@ -326,12 +327,30 @@ function remapMapKey(key: string, keyMapping: StringMap, valueMapping: StringMap
     const actualKey = keyMapping[oldKey];
     if (actualKey === undefined) continue;
     const oldValue = current[oldKey];
+    if (onConflict && hasOwn(next, actualKey)) {
+      next[oldKey] = oldValue;
+      onConflict();
+      continue;
+    }
     next[actualKey] = typeof oldValue === 'string' && hasOwn(valueMapping, oldValue)
       ? valueMapping[oldValue]
       : oldValue;
   }
   const serialized = JSON.stringify(next);
   if (serialized !== stored.raw) localStorage.setItem(key, serialized);
+}
+
+const WINDOW_PATH_KEYS = [GIT_REPOS_KEY, GIT_DIRS_KEY, BROWSE_DIR_KEY, PREVIEW_DIR_KEY];
+
+// A transferred window keeps its preferences. Unlike a restore, this move
+// must not replace another saved value or reassign any inbox events.
+export function transferWindowPreferences(from: string, to: string, panes: StringMap): void {
+  const windows = { [from]: to };
+  let conflict = false;
+  const preserve = () => { conflict = true; };
+  for (const key of [DOCK_MODE_KEY, PANE_BASE_KEY]) remapMapKey(key, panes, {}, preserve);
+  for (const key of WINDOW_PATH_KEYS) remapMapKey(key, windows, {}, preserve);
+  if (conflict) throw new Error('Window data already present');
 }
 
 // Each response includes the whole checkpoint. A previous target may now also
@@ -358,7 +377,7 @@ function remapKnownWorkspaceKeys(runtime: RuntimeMapping, previous?: RuntimeMapp
   }
   if (Object.keys(windows).length > 0) {
     remapMapKey(PANE_BY_WINDOW_KEY, windows, runtime.panes);
-    for (const key of [GIT_REPOS_KEY, GIT_DIRS_KEY, BROWSE_DIR_KEY, PREVIEW_DIR_KEY]) {
+    for (const key of WINDOW_PATH_KEYS) {
       remapMapKey(key, windows);
     }
   }

@@ -26,6 +26,22 @@ export const cmdScope = (windowId: string | null | undefined): string => (
   windowId ? `command@${windowId}` : CMD_GLOBAL
 );
 
+export function transferWindowFavs(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  const source = cmdScope(from), target = cmdScope(to);
+  // Keep the on-disk format for loadFavs, including an explicitly empty v7
+  // list. Remove the old fallback first so it cannot reappear on a move back.
+  const current = localStorage.getItem(KEY(source));
+  const raw = current ?? localStorage.getItem(OLD_KEY(source));
+  if (raw === null) return;
+  if (localStorage.getItem(KEY(target)) !== null || localStorage.getItem(OLD_KEY(target)) !== null) {
+    throw new Error('Window shortcuts already present');
+  }
+  localStorage.setItem(current === null ? OLD_KEY(target) : KEY(target), raw);
+  localStorage.removeItem(OLD_KEY(source));
+  localStorage.removeItem(KEY(source));
+}
+
 export const DEFAULT_FAVS: Record<'command' | 'agent', StoredFav[]> = {
   command: [],
   agent: [],
