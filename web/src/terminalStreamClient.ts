@@ -253,6 +253,14 @@ export function openTerminalStream({
     // while WebSocket itself is unavailable, then give the server's cold tmux attach/capture path enough
     // time to finish (the server allows five seconds for attach alone).
     armConnectTimer(nextSocket, connectTimeoutMs);
+    // Browsers accept 1003/1009 from a peer but reject them in close(). Use
+    // an application code distinct from timeout (4000) and auth failure (4001).
+    const rejectFrame = (reason: string): void => {
+      if (socket !== nextSocket) return;
+      // Retire queued output immediately. The close event arrives after the handshake.
+      messageEpoch += 1;
+      nextSocket.close(4002, reason);
+    };
     nextSocket.binaryType = 'arraybuffer';
     nextSocket.onopen = () => {
       if (socket !== nextSocket || closed || paused) return;
@@ -261,19 +269,19 @@ export function openTerminalStream({
       send({ type: 'subscribe', token, pane });
     };
     nextSocket.onmessage = (event: MessageEvent<unknown>) => {
-      if (socket !== nextSocket) return;
+      if (socket !== nextSocket || nextSocket.readyState !== WebSocketCtor.OPEN) return;
       const incoming: unknown = event.data;
       let message: TerminalStreamMessage | null = null;
       let binaryData: ArrayBuffer | null = null;
       if (typeof incoming === 'string') {
         let decoded: unknown;
         try { decoded = JSON.parse(incoming); } catch {
-          nextSocket.close(1003, 'bad stream frame');
+          rejectFrame('bad stream frame');
           return;
         }
         message = parseTerminalStreamMessage(decoded);
         if (!message) {
-          nextSocket.close(1003, 'bad stream frame');
+          rejectFrame('bad stream frame');
           return;
         }
         if (message.type === 'probe') {
@@ -291,7 +299,7 @@ export function openTerminalStream({
         queuedDataBatch = null;
         if (message.type === 'rex-seed') {
           if (!onRexSeed || !awaitingSeed || rexSeedNonce !== null || paused) {
-            if (!paused) nextSocket.close(1003, 'unexpected Rex seed');
+            if (!paused) rejectFrame('unexpected Rex seed');
             return;
           }
           rexSeedNonce = message.nonce;
@@ -300,7 +308,7 @@ export function openTerminalStream({
         if (awaitingSeed && message.type !== 'seed') return;
         if (message.type === 'seed') {
           if (rexSeedNonce !== null) {
-            nextSocket.close(1003, 'unexpected terminal seed');
+            rejectFrame('unexpected terminal seed');
             return;
           }
           awaitingSeed = false;
@@ -308,12 +316,12 @@ export function openTerminalStream({
         }
       } else {
         if (!(incoming instanceof ArrayBuffer)) {
-          nextSocket.close(1003, 'bad stream frame');
+          rejectFrame('bad stream frame');
           return;
         }
         if (rexSeedNonce !== null && onRexSeed) {
           if (!incoming.byteLength || incoming.byteLength > MAX_REX_SEED_BYTES) {
-            nextSocket.close(1009, 'Rex seed exceeds stream limit');
+            rejectFrame('Rex seed exceeds stream limit');
             return;
           }
           const nonce = rexSeedNonce;
@@ -333,7 +341,7 @@ export function openTerminalStream({
           }).catch(() => {
             if (!isCurrent()) return;
             onStatus?.('error');
-            nextSocket.close(1003, 'bad Rex seed');
+            rejectFrame('bad Rex seed');
           });
           return;
         }
@@ -392,7 +400,7 @@ export function openTerminalStream({
       }).catch(() => {
         if (closed || paused || frameEpoch !== messageEpoch || socket !== nextSocket) return;
         onStatus?.('error');
-        nextSocket.close(1003, 'bad stream frame');
+        rejectFrame('bad stream frame');
       });
     };
     nextSocket.onclose = (event) => {

@@ -49,6 +49,14 @@ class FakeWebSocket {
   }
 
   close(code = 1000, reason = ''): void {
+    // Browser-initiated closes are more restricted than incoming CloseEvents.
+    if (code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException('Invalid WebSocket close code', 'InvalidAccessError');
+    }
+    this.receiveClose(code, reason);
+  }
+
+  receiveClose(code: number, reason = ''): void {
     this.readyState = 3;
     this.closeReason = reason;
     this.onclose?.(new CloseEvent('close', { code, reason }));
@@ -319,6 +327,93 @@ describe('openTerminalStream', () => {
     await stream.close();
   });
 
+  it.each(['malformed JSON', 'unexpected Rex seed', 'mixed seeds', 'oversized Rex seed', 'Rex decoder', 'output handler'])(
+    'releases and replaces a broken stream after %s without reporting an auth failure', async failure => {
+      vi.useFakeTimers();
+      const onStatus = vi.fn();
+      const onAuthFail = vi.fn();
+      const rex = ['mixed seeds', 'oversized Rex seed', 'Rex decoder'].includes(failure);
+      const stream = openTerminalStream({
+        pane: rex ? 'rex-pane' : '%7',
+        WebSocketCtor: FakeWebSocket,
+        reconnectMs: 10,
+        onStatus,
+        onAuthFail,
+        ...(rex ? { onRexSeed: async (nonce: string) => {
+          if (nonce === '1') throw new Error('invalid snapshot');
+        } } : {}),
+        onData: async () => { throw new Error('invalid output'); },
+      });
+      try {
+        const first = latestSocket();
+        first.open();
+        if (failure === 'malformed JSON' || failure === 'output handler') {
+          first.message(seedFrame());
+          first.message(readyFrame());
+          await vi.advanceTimersByTimeAsync(0);
+          expect(onStatus).toHaveBeenLastCalledWith('live');
+          first.message(failure === 'malformed JSON' ? '{' : new ArrayBuffer(1));
+        } else {
+          first.message(JSON.stringify({ type: 'rex-seed', nonce: '1' }));
+          if (failure === 'mixed seeds') first.message(seedFrame());
+          if (failure === 'oversized Rex seed') first.message(new ArrayBuffer(8 * 1024 * 1024 + 1));
+          if (failure === 'Rex decoder') first.message(new ArrayBuffer(1));
+        }
+        await vi.advanceTimersByTimeAsync(10);
+        expect(first.readyState).toBe(3);
+        expect(FakeWebSocket.instances).toHaveLength(2);
+        const next = latestSocket();
+        next.open();
+        if (rex) {
+          next.message(JSON.stringify({ type: 'rex-seed', nonce: '2' }));
+          next.message(new ArrayBuffer(1));
+        } else {
+          next.message(seedFrame());
+          next.message(readyFrame());
+        }
+        await vi.advanceTimersByTimeAsync(10);
+        expect(onStatus).toHaveBeenLastCalledWith('live');
+        expect(onAuthFail).not.toHaveBeenCalled();
+        expect(FakeWebSocket.instances).toHaveLength(2);
+      } finally {
+        await stream.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['tmux', 'Rex'])('discards queued %s output when decoding fails before the close event', async backend => {
+    const onReady = vi.fn();
+    const onData = vi.fn();
+    const onStatus = vi.fn();
+    const reject = async () => { throw new Error('invalid seed'); };
+    const stream = openTerminalStream({
+      pane: '%7', WebSocketCtor: FakeWebSocket, onReady, onData, onStatus,
+      ...(backend === 'Rex' ? { onRexSeed: reject } : { onSeed: reject }),
+    });
+    const ws = latestSocket();
+    // A real WebSocket enters CLOSING synchronously, but the close event is a later task.
+    vi.spyOn(ws, 'close').mockImplementationOnce(() => { ws.readyState = 2; });
+    try {
+      ws.open();
+      if (backend === 'Rex') {
+        ws.message(JSON.stringify({ type: 'rex-seed', nonce: '1' }));
+        ws.message(new ArrayBuffer(1));
+      } else {
+        ws.message(seedFrame());
+        ws.message(readyFrame());
+      }
+      ws.message(new Uint8Array([99]).buffer);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(ws.readyState).toBe(2);
+      expect(onStatus).toHaveBeenLastCalledWith('error');
+      expect(onReady).not.toHaveBeenCalled();
+      expect(onData).not.toHaveBeenCalled();
+    } finally {
+      await stream.close();
+    }
+  });
+
   it('measures application RTT on the live socket', async () => {
     vi.useFakeTimers();
     let now = 1000;
@@ -380,7 +475,7 @@ describe('openTerminalStream', () => {
     ws.open();
     stream.pause();
     expect(ws.sent.at(-1)).toEqual({ type: 'pause' });
-    ws.close(1006);
+    ws.receiveClose(1006);
     vi.advanceTimersByTime(20);
     expect(FakeWebSocket.instances).toHaveLength(1);
 
@@ -418,7 +513,7 @@ describe('openTerminalStream', () => {
       const onAuthFail = vi.fn();
       const stream = openTerminalStream({ pane: '%7', token: 'secret', WebSocketCtor: FakeWebSocket, onAuthFail, reconnectMs: 10 });
       latestSocket().open();
-      latestSocket().close(code, reason);
+      latestSocket().receiveClose(code, reason);
       expect(onAuthFail).not.toHaveBeenCalled();
       vi.advanceTimersByTime(10);
       expect(FakeWebSocket.instances).toHaveLength(2);
@@ -434,7 +529,7 @@ describe('openTerminalStream', () => {
     vi.stubGlobal('fetch', fetcher);
     const stream = openTerminalStream({ pane: '%7', token: 'wrong', WebSocketCtor: FakeWebSocket, onAuthFail });
     latestSocket().open();
-    latestSocket().close(4001, reason);
+    latestSocket().receiveClose(4001, reason);
     await vi.advanceTimersByTimeAsync(0);
     expect(onAuthFail).toHaveBeenCalledOnce();
     expect(fetcher).not.toHaveBeenCalled();
@@ -458,7 +553,7 @@ describe('openTerminalStream', () => {
     const stream = openTerminalStream({ pane: '%7', WebSocketCtor: FakeWebSocket, onAuthFail, reconnectMs: 10 });
     try {
       latestSocket().open();
-      latestSocket().close(4001, 'unauthorized');
+      latestSocket().receiveClose(4001, 'unauthorized');
       expect(onAuthFail).toHaveBeenCalledOnce();
       expect(fetcher).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(10);
@@ -485,7 +580,7 @@ describe('openTerminalStream', () => {
       onAuthFail, reconnectMs: 10 });
     try {
       latestSocket().open();
-      latestSocket().close(4001, 'authentication timeout');
+      latestSocket().receiveClose(4001, 'authentication timeout');
       await vi.advanceTimersByTimeAsync(10);
       expect(onAuthFail).toHaveBeenCalledOnce();
       expect(FakeWebSocket.instances).toHaveLength(1);
@@ -514,8 +609,8 @@ describe('openTerminalStream', () => {
     }
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
     streams[0]?.pause();
-    sockets[0]?.close(4000, 'subscribe timeout');
-    sockets[1]?.close(1011, 'stream setup failed');
+    sockets[0]?.receiveClose(4000, 'subscribe timeout');
+    sockets[1]?.receiveClose(1011, 'stream setup failed');
     vi.advanceTimersByTime(10);
     expect(FakeWebSocket.instances).toHaveLength(5);
     latestSocket().open();
@@ -602,7 +697,7 @@ describe('openTerminalStream', () => {
     for (let failure = 0; failure < 100; failure += 1) {
       const ws = latestSocket();
       ws.open();
-      ws.close(1006);
+      ws.receiveClose(1006);
       // A stale duplicate close must not create a parallel reconnect timer.
       ws.onclose?.(new CloseEvent('close', { code: 1006 }));
       vi.advanceTimersByTime(10);
@@ -927,7 +1022,7 @@ describe('openTerminalStream', () => {
     });
     const first = socketAt(0);
     first.open();
-    first.close(1006);
+    first.receiveClose(1006);
     vi.advanceTimersByTime(10);
     const second = socketAt(1);
     second.open();
@@ -1009,7 +1104,7 @@ describe('openTerminalStream', () => {
     ws.message(readyFrame());
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-    ws.close(1006);
+    ws.receiveClose(1006);
     expect(statuses.at(-1)).toBe('reconnecting');
     stream.close();
   });
