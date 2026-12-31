@@ -325,7 +325,7 @@ function BottomDock({
     }
     return softKeyboardUp(viewport.fullHeight);
   };
-  const setMode = (next: DockMode): void => {
+  const setMode = (next: DockMode, carryKeyboard = true): void => {
     // Carry the keyboard across a mode switch. The soft keyboard is held up by whichever field has focus
     // (command capture ⇄ chat composer); a switch used to leave focus on the OLD page's field, so the new
     // box wasn't active, the hide gesture landed on an unfocused field (no-op), and sliding the focused
@@ -342,7 +342,7 @@ function BottomDock({
     // iOS scroll the page to reveal it — that programmatic scroll-to-focus is the transient "jumps taller
     // then settles" on switch (and what shoved the debug bar off-screen), and its timing race is why the
     // keyboard sync was intermittent.
-    if (kbUp) (next === 'command' ? cmdRef.current : ref.current)?.focus({ preventScroll: true });
+    if (carryKeyboard && kbUp) (next === 'command' ? cmdRef.current : ref.current)?.focus({ preventScroll: true });
   };
   // Live modifier state, lifted here so the KeyBar and the command-mode capture input can share it.
   const [mods, setMods] = useState<ModifierStateMap>({ ctrl: 'off', shift: 'off', alt: 'off' });
@@ -975,7 +975,8 @@ function BottomDock({
     const field = ref.current;
     if (!field || !isAccessCurrent(accessOwner) || submitInFlightRef.current || recording) return false;
     overlayOwnerRef.current = null;
-    if (pageIndexRef.current === 0) setModeRef.current('agent');
+    // Insertion owns focus after the last dialog closes, even with the keyboard up.
+    if (pageIndexRef.current === 0) setModeRef.current('agent', false);
     setValue(insertion.insert(field, cmd, accessOwner, () => isAccessCurrent(accessOwner) && ref.current === field));
     setPanelOpen(false);
     return true;

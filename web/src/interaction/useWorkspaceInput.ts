@@ -8,6 +8,7 @@ import { topOverlayStackEntry } from '../overlays/overlayStack.js';
 import { isDraftShortcut, shouldRouteTerminalPageKey } from '../terminalPageKeyboard.js';
 
 type FocusOwner = 'terminal' | 'composer';
+const WORKSPACE_EDITOR = '.chat-composer .cc-text, .bottom-dock .input-text, .bottom-dock .cmd-capture';
 
 interface WorkspaceInput {
   device: DeviceKind;
@@ -68,7 +69,7 @@ export function useWorkspaceInput({
       if (desktop) pointerOwner.current = { owner: currentOwner(), at: Date.now() };
     },
     onFocusCapture({ target }: FocusEvent<HTMLElement>) {
-      if (target.matches('.chat-composer .cc-text, .bottom-dock .input-text, .bottom-dock .cmd-capture')) {
+      if (target.matches(WORKSPACE_EDITOR)) {
         setWorkspaceEditor(target);
       }
     },
@@ -95,6 +96,8 @@ export function useWorkspaceInput({
       restoreOwner.current = null;
       const raf = requestAnimationFrame(() => {
         if (lens !== 'terminal' || document.querySelector('.desktop-grid[data-unselected]')) return;
+        // An explicit insertion can already have focused the draft on this frame.
+        if (document.activeElement?.matches(WORKSPACE_EDITOR)) return;
         if (owner === 'terminal') focusTerminal();
         else dockRef.current?.focusComposer?.();
       });

@@ -8,12 +8,14 @@ export function useDraftInsertion() {
   const pending = useRef<{ owner: object; value: string; position: number }>();
   const reset = () => { pending.current = undefined; };
   const insert = (field: HTMLTextAreaElement, text: string, owner: object, isCurrent: () => boolean) => {
+    // FormData may use CRLF. Textarea values and selection offsets use LF.
+    const normalized = text.replace(/\r\n?/g, '\n');
     const previous = pending.current;
     const cursor = previous?.owner === owner && previous.value === field.value ? previous.position : undefined;
     const start = cursor ?? field.selectionStart;
     const end = cursor ?? field.selectionEnd;
-    const value = field.value.slice(0, start) + text + field.value.slice(end);
-    const position = start + text.length;
+    const value = field.value.slice(0, start) + normalized + field.value.slice(end);
+    const position = start + normalized.length;
     const entry = { owner, value, position };
     pending.current = entry;
     requestAnimationFrame(() => {
