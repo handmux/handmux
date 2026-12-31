@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-31
+
 ### Added
 
 - 电脑端可按主机分屏布局并排查看终端和对话。拖动分隔线或双击均分会调整主机布局，单格最大化只影响当前设备。每个终端窗格有独立的悬浮输入框，按 Shift+Enter 打开，Esc 收起保留草稿。
