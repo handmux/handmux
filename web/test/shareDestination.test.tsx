@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ComponentProps } from 'react';
+import { createRef, type ComponentProps } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import AgentConversationComposer, { type AgentConversationComposerHandle } from '../src/components/AgentConversationComposer.js';
+import BottomDock, { type BottomDockHandle } from '../src/components/BottomDock.js';
+import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
 import { ShareDestination } from '../src/features/files/ShareDestination.js';
 import { getIdeas } from '../src/storage.js';
 import { takeShare } from '../src/shareIntake.js';
@@ -13,8 +16,14 @@ vi.mock('../src/hooks/useUpload.js', () => ({
   }),
 }));
 
-afterEach(() => { cleanup(); localStorage.clear(); history.replaceState(null,'','/'); });
-function setup() {
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.mocked(takeShare).mockReset();
+  localStorage.clear();
+  history.replaceState(null,'','/');
+});
+function setup(handles?: Pick<ComponentProps<typeof ShareDestination>['handles'], 'dockRef' | 'agentComposerRef'>) {
   history.replaceState(null,'','/?share=abc');
   const insert = vi.fn(() => true);
   const close = vi.fn();
@@ -24,9 +33,43 @@ function setup() {
     ideas:{ideaSession:'test',ideaWin:'work',setIdeaCount:vi.fn(),setIdeaOpen:close},
     directory:{pending:false,minimize:null,resume:null,open:vi.fn()},openDrawer:vi.fn(),onAuthFail:vi.fn(),
   };
-  render(<ShareDestination {...(props as unknown as ComponentProps<typeof ShareDestination>)} />);
+  render(<ShareDestination {...({ ...props, handles:handles ?? props.handles } as unknown as ComponentProps<typeof ShareDestination>)} />);
   return {props,close,insert};
 }
+
+it.each(['terminal','conversation'])('keeps the next share focused when inserting into the %s', async mode => {
+  const handles = {dockRef:createRef<BottomDockHandle>(), agentComposerRef:createRef<AgentConversationComposerHandle>()};
+  const conversation = {descriptor:{capabilities:{send:['prompt']}}, send:vi.fn()} as unknown as AgentConversationController;
+  const {container} = render(mode === 'terminal'
+    ? <BottomDock pane="%1" desktopUnified onKey={vi.fn()} onText={vi.fn()} ref={handles.dockRef} />
+    : <AgentConversationComposer agentId="example" sessionId="shares" busy={false} desktop
+        conversation={conversation} ref={handles.agentComposerRef} />);
+  const field = container.querySelector('textarea')!;
+  fireEvent.change(field,{target:{value:'()'}});
+  field.setSelectionRange(1,1);
+  let receive!: (launch:{targetURL:string})=>void;
+  vi.stubGlobal('launchQueue',{setConsumer: (fn:typeof receive) => { receive = fn; }});
+  vi.mocked(takeShare).mockResolvedValueOnce([{text:'one'},{name:'report.txt',file:new File(['a'],'report.txt')}])
+    .mockResolvedValueOnce([{text:'last'}]);
+  setup(handles);
+  const frame = () => act(async () => { await new Promise(requestAnimationFrame); });
+  fireEvent.click(await screen.findByText('填入输入框'));
+  await frame();
+  expect(field.value).toBe('(one)');
+  expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+
+  fireEvent.click(screen.getByText('上传并填入输入框'));
+  await act(async () => { receive({targetURL:'/?share=late'}); });
+  await act(async () => finish());
+  await frame();
+  expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  fireEvent.click(screen.getByText('填入输入框'));
+  await frame();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe('(one/upload/report.txtlast)');
+  expect(field.selectionStart).toBe(field.value.length-1);
+});
 
 it('only inserts after a choice and closes a stale open ideas panel after saving the next item', async () => {
   vi.mocked(takeShare).mockResolvedValueOnce([{text:'message'},{text:'idea'}]);

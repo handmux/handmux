@@ -31,6 +31,7 @@ import { usePushToTalk } from '../voice/usePushToTalk.js';
 import type { AsrMode } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { overlayStackActive } from '../overlays/overlayStack.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import { t } from '../i18n';
 import { MODIFIERS, modActive, consumeMods, withMods } from '../keybarKeys.js';
@@ -951,7 +952,8 @@ function BottomDock({
     setPanelOpen(false);
     requestAnimationFrame(() => {
       if (!isAccessCurrent(accessOwner) || ref.current !== field) return;
-      field.focus({ preventScroll: true });
+      // A new share can take focus between insertion and this frame.
+      if (!overlayStackActive()) field.focus({ preventScroll: true });
       field.setSelectionRange(cursor, cursor);
       autoGrow(field);
     });

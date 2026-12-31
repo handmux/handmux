@@ -32,6 +32,7 @@ import { useUpload } from '../hooks/useUpload.js';
 import { clipboardImages } from '../clipboard.js';
 import { UPLOAD_ACCEPT } from '../uploadTypes.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
+import { overlayStackActive } from '../overlays/overlayStack.js';
 import { isConversationComposerCardPointerTarget } from '../conversationOverlayBoundary.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import {
@@ -356,7 +357,7 @@ function AgentConversationComposer({
     saveDraft(draft.slice(0, selectionStart) + text + draft.slice(selectionEnd));
     requestAnimationFrame(() => {
       if (!isEditCurrent(editOwner) || field !== ref.current) return;
-      field.focus({ preventScroll: true });
+      if (!overlayStackActive()) field.focus({ preventScroll: true });
       field.setSelectionRange(cursor, cursor);
       autoGrow(field);
     });
