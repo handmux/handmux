@@ -2,27 +2,100 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TerminalDock } from '../src/features/terminal/TerminalDock.js';
+import { useCommandHistory } from '../src/features/terminal/useCommandHistory.js';
 import { useDesktopGridMode } from '../src/features/panes/DesktopGrid.js';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
+import { t } from '../src/i18n';
 import { terminalDraftKey } from '../src/storage.js';
 
 vi.mock('../src/features/terminal/TerminalPane.js', () => ({TerminalPane:vi.fn()}));
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 const tmux = { session: { id: '$0', name: 'work', epoch: '10:12' }, window: { id: '@0' }, paneId: '%0' };
 const restarted = { ...tmux, session: { ...tmux.session, epoch: '20:34' } };
 const legacyKey = ({session, window, paneId}) => terminalDraftKey(JSON.stringify([session.id, window.id]), paneId);
 
-function dock(current, { project = false, desktopInput = true, writable = true, inputFailed, serverShortcuts } = {}) {
+function dock(current, { project = false, desktopInput = true, writable = true, inputFailed, serverShortcuts, commandHistory } = {}) {
   const target = {sessionId: current.session.id, windowId: current.window.id, paneId: current.paneId};
   return <TerminalDock projects={{projectAgent:{selection:project ? {} : null}}}
     surface={{displayWorkspace:current, liveProjectTarget:project && writable ? target : undefined,
       projectCarrierWritable:writable, projectCarrierReady:writable}}
     handles={{dockRef:{current:null},termRef:{current:{inputFailed}}}} keys={{}} authentication={{}}
     terminalInputQueue={{}} toolsHost={{}} chatRecovery={{}} workspace={{current:writable ? current : null}}
-    commandHistory={{recent:[],favorites:[],onCommandSent:vi.fn()}} viewport={{}} settings={{serverShortcuts}}
+    commandHistory={commandHistory ?? {recent:[],favorites:[],onCommandSent:vi.fn()}} viewport={{}} settings={{serverShortcuts}}
     preferences={{desktopInput}} input={{}} />;
 }
+
+function failStorage(method, key) {
+  const original = Storage.prototype[method];
+  return vi.spyOn(Storage.prototype,method).mockImplementation(function (name,...args) {
+    if (name === key) throw new DOMException('Storage unavailable',method === 'setItem' ? 'QuotaExceededError' : 'SecurityError');
+    return original.call(this,name,...args);
+  });
+}
+
+const drafts = [
+  [true, terminalDraftKey(JSON.stringify(['$0','@0','10:12']),'%0')],
+  [false, 'tw_chat_draft'],
+];
+
+it.each(drafts)('preserves an unreadable draft while the editor remains usable (desktop %s)', (desktopInput,key) => {
+  localStorage.setItem(key,'unread');
+  const read = failStorage('getItem',key);
+  const view = render(<OverlayProvider>{dock(tmux,{desktopInput})}</OverlayProvider>);
+  read.mockRestore();
+  const field = view.container.querySelector('textarea.input-text');
+  expect(view.getByText(t('dock.input.draftUnavailable'))).toBeTruthy();
+  fireEvent.change(field,{target:{value:'new text'}});
+  expect(field.value).toBe('new text');
+  expect(localStorage.getItem(key)).toBe('unread');
+});
+
+it.each(drafts)('keeps editing when draft storage fills up and resumes saving when available (desktop %s)', (desktopInput,key) => {
+  vi.useFakeTimers();
+  const view = render(<OverlayProvider>{dock(tmux,{desktopInput})}</OverlayProvider>);
+  const field = view.container.querySelector('textarea.input-text');
+  const write = failStorage('setItem',key);
+  fireEvent.change(field,{target:{value:'one'}});
+  expect(view.getByText(t('dock.input.draftUnavailable'))).toBeTruthy();
+  act(() => vi.advanceTimersByTime(4100));
+  fireEvent.change(field,{target:{value:'two'}});
+  expect(field.value).toBe('two');
+  expect(view.queryByText(t('dock.input.draftUnavailable'))).toBeNull();
+  write.mockRestore();
+  fireEvent.change(field,{target:{value:'three'}});
+  expect(localStorage.getItem(key)).toBe('three');
+});
+
+it.each(['draft','shortcut','clear'])('never reports a confirmed terminal write as failed on a local %s error', async path => {
+  const inputFailed = vi.fn();
+  const fetch = vi.fn(async () => new Response('{"ok":true}'));
+  vi.stubGlobal('fetch',fetch);
+  const serverShortcuts = {command:[],chat:[{type:'text',text:'direct',enter:true}]};
+  function Terminal() {
+    const commandHistory = useCommandHistory({
+      workspace:{current:tmux}, handles:{termRef:{current:null}}, inboxState:{noteActivity:vi.fn()},
+    });
+    return dock(tmux,{inputFailed,serverShortcuts,commandHistory});
+  }
+  const view = render(<OverlayProvider><Terminal /></OverlayProvider>);
+  const field = view.container.querySelector('textarea.input-text');
+  fireEvent.change(field,{target:{value:'typed'}});
+  if (path === 'clear') failStorage('removeItem',drafts[0][1]);
+  else failStorage('setItem','tw_recent');
+  await act(async () => {
+    if (path === 'shortcut') {
+      const chip = view.getByText('direct');
+      fireEvent.pointerDown(chip);
+      fireEvent.pointerUp(chip);
+    } else fireEvent.keyDown(field,{key:'Enter'});
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(inputFailed).not.toHaveBeenCalled();
+  expect(field.value).toBe(path === 'shortcut' ? 'typed' : '');
+  expect(view.getByText(t(path === 'clear' ? 'dock.input.draftNotCleared' : 'dock.input.historyNotSaved'))).toBeTruthy();
+});
 
 it('binds both desktop submissions and direct sends to the displayed tmux target and keeps rejected text', async () => {
   const inputFailed = vi.fn();

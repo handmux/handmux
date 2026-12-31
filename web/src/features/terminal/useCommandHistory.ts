@@ -1,5 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { getFavorites, addFavorite, removeFavorite, getRecent, pushRecent, removeRecent } from '../../storage.js';
+import { t } from '../../i18n';
+import { useToast } from '../../overlays/Toast.js';
 import type { useNavigationState } from '../../workspace/useNavigationState.js';
 import type { useWorkspaceRefs } from '../../app/useWorkspaceRefs.js';
 import type { useInboxState } from '../inbox/useInboxState.js';
@@ -14,6 +16,7 @@ export function useCommandHistory({ workspace, handles, inboxState }: Inputs) {
   const { current } = workspace;
   const { termRef } = handles;
   const { noteActivity } = inboxState;
+  const toast = useToast();
 
   const [favorites, setFavorites] = useState(getFavorites); // global favorite commands
   const [recent, setRecent] = useState<string[]>([]); // current session's recent commands (keyed by session name)
@@ -35,8 +38,11 @@ export function useCommandHistory({ workspace, handles, inboxState }: Inputs) {
     if (submitted && paneId) noteActivity(paneId);
     const name = current?.session?.name;
     const win = current?.window?.id; // stable window ID, not the auto-renamed window.name
-    if (name && win) setRecent(pushRecent(name, win, cmd));
-  }, [current, noteActivity]);
+    if (!name || !win) return;
+    // The terminal already acknowledged the write. History is best-effort.
+    try { setRecent(pushRecent(name, win, cmd)); }
+    catch { toast.warning(t('dock.input.historyNotSaved')); }
+  }, [current, noteActivity, toast]);
 
   // ★/☆ on a panel row: toggle membership of the global favorites list.
   const toggleFavorite = useCallback((cmd: string) => {

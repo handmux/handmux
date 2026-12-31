@@ -32,6 +32,7 @@ import type { AsrMode } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { useDraftInsertion } from '../hooks/useDraftInsertion.js';
+import { useToast } from '../overlays/Toast.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import { t } from '../i18n';
 import { MODIFIERS, modActive, consumeMods, withMods } from '../keybarKeys.js';
@@ -198,6 +199,38 @@ function HoldButton({ className, onTap, onHold, children, ...rest }: HoldButtonP
   );
 }
 
+// DesktopDraft keys each editor by its own draft address. Touch editors
+// share one draft. A failed read must never lead to overwriting unseen text.
+function useTerminalDraft(key?: string) {
+  const toast = useToast();
+  const [draft, setDraft] = useState(() => {
+    try { return key ? localStorage.getItem(key) ?? '' : getChatDraft(); }
+    catch { return null; }
+  });
+  const value = draft ?? '';
+  const saved = useRef(draft);
+  const warning = useRef<string>();
+  useEffect(() => {
+    if (saved.current !== null && saved.current !== value) {
+      try {
+        if (!key) setChatDraft(value);
+        else if (value) localStorage.setItem(key, value);
+        else localStorage.removeItem(key);
+        saved.current = value;
+      } catch { /* Keep editing in memory and retry on the next change. */ }
+    }
+    if (saved.current === value) {
+      if (warning.current) toast.dismiss();
+      warning.current = undefined;
+      return;
+    }
+    const message = value || saved.current === null ? 'dock.input.draftUnavailable' : 'dock.input.draftNotCleared';
+    if (warning.current !== message) toast.warning(t(message));
+    warning.current = message;
+  }, [value, key, toast]);
+  return [value, setDraft] as const;
+}
+
 function BottomDock({
   pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, shortcuts = null, micAvailable = false,
@@ -225,17 +258,9 @@ function BottomDock({
   const onKey = (key: string): void => { if (isAccessCurrent(accessOwner)) onKeyProp(key); };
   const onText = (text: string): void => { if (isAccessCurrent(accessOwner)) onTextProp(text); };
   const uploadPickerRef = useRef<typeof accessOwner | null>(null);
-  // The composer restores its unsent draft across an app exit/kill: seeded from storage, mirrored on
-  // every change (send/fill set '' → the stored draft clears with it). The mount-time autoGrow +
-  // pager ResizeObserver below already size a restored multi-line draft correctly.
-  const [value, setValue] = useState(() => draftKey ? localStorage.getItem(draftKey) ?? '' : getChatDraft());
+  const [value, setValue] = useTerminalDraft(draftKey);
   const [submitting, setSubmitting] = useState(false);
   const submitInFlightRef = useRef(false);
-  useEffect(() => {
-    if (!draftKey) setChatDraft(value);
-    else if (value) localStorage.setItem(draftKey, value);
-    else localStorage.removeItem(draftKey);
-  }, [value, draftKey]);
   const [multi, setMulti] = useState(false); // composer grew past one line → full-width text, mic/send overlay bottom-right
   const [crowd, setCrowd] = useState(false); // last text line would run under the overlaid buttons → reserve a bottom strip
   const [panelOpen, setPanelOpen] = useState(false);
@@ -821,10 +846,20 @@ function BottomDock({
     if (recording) { suppressVoiceRef.current = true; void voice.stop(); }
   };
 
-  const sendToPane = (text: string, enter: boolean) => {
-    // An unresolved desktop target must not fall back to a pane-only write.
-    if (draftTarget === null) throw new ApiError('Missing tmux target', 409, null, 'TMUX_TOPOLOGY_CHANGED');
-    return draftTarget ? sendText(pane, text, enter, draftTarget) : sendText(pane, text, enter);
+  const sendToPane = async (text: string, enter: boolean) => {
+    try {
+      // An unresolved desktop target must not fall back to a pane-only write.
+      if (draftTarget === null) throw new ApiError('Missing tmux target', 409, null, 'TMUX_TOPOLOGY_CHANGED');
+      if (draftTarget) await sendText(pane, text, enter, draftTarget);
+      else await sendText(pane, text, enter);
+    } catch (error) {
+      reportInputError(error);
+      return false;
+    }
+    if (!isAccessCurrent(accessOwner)) return false;
+    if (enter) onSent?.(text);
+    else onSent?.(text, false);
+    return true;
   };
 
   // Type the draft, optionally followed by Enter. Lock synchronously before the request: /send waits
@@ -838,13 +873,9 @@ function BottomDock({
     onDraftSubmitting?.(true);
     stopVoiceForSubmit();
     try {
-      await sendToPane(text, enter);
-      if (!isAccessCurrent(accessOwner)) return;
-      if (enter) onSent?.(text);
-      else onSent?.(text, false); // record the sent command (App pushes it into the session's recent list)
+      if (!await sendToPane(text, enter) || !isAccessCurrent(accessOwner)) return;
       setValue('');
       if (onDraftSubmitted) {
-        if (draftKey) localStorage.removeItem(draftKey);
         onDraftSubmitted();
         return;
       }
@@ -853,8 +884,6 @@ function BottomDock({
         autoGrow(ref.current); // shrink back to one line once cleared
         if (enter && desktopUnified) ref.current?.focus({ preventScroll: true });
       });
-    } catch (error) {
-      reportInputError(error);
     } finally {
       submitInFlightRef.current = false;
       setSubmitting(false);
@@ -952,10 +981,9 @@ function BottomDock({
     return true;
   };
 
-  const sendFav = async (text: string): Promise<void> => {
+  const sendFav = (text: string): void => {
     if (!isAccessCurrent(accessOwner) || !pane) return;
-    try { await sendToPane(text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
-    catch (error) { reportInputError(error); }
+    void sendToPane(text, true);
   };
 
 
@@ -1027,7 +1055,7 @@ function BottomDock({
         ? `${dir}{${paths.map((p) => p.slice(dir.length)).join(',')}}`
         : paths.join(' ');
     }
-    setValue((v) => (v && !/\s$/.test(v) ? `${v} ${text}` : v + text));
+    setValue((v) => (v && !/\s$/.test(v) ? `${v} ${text}` : (v ?? '') + text));
     requestAnimationFrame(() => {
       if (!isAccessCurrent(accessOwner)) return;
       if (focusComposer && (!desktopUnified || document.activeElement === document.body
