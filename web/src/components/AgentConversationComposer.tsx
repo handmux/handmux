@@ -32,7 +32,7 @@ import { useUpload } from '../hooks/useUpload.js';
 import { clipboardImages } from '../clipboard.js';
 import { UPLOAD_ACCEPT } from '../uploadTypes.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { overlayStackActive } from '../overlays/overlayStack.js';
+import { useDraftInsertion } from '../hooks/useDraftInsertion.js';
 import { isConversationComposerCardPointerTarget } from '../conversationOverlayBoundary.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import {
@@ -348,19 +348,12 @@ function AgentConversationComposer({
     setValue(text);
     return true;
   }, [editOwner]);
+  const insertion = useDraftInsertion();
   const insert = useCallback((text: string): boolean => {
     const field = ref.current;
     if (!text || !field || !isEditCurrent(editOwner) || draftLockedRef.current || recordingRef.current) return false;
-    const { value: draft, selectionStart, selectionEnd } = field;
-    const cursor = selectionStart + text.length;
     voiceAnchorRef.current = null;
-    saveDraft(draft.slice(0, selectionStart) + text + draft.slice(selectionEnd));
-    requestAnimationFrame(() => {
-      if (!isEditCurrent(editOwner) || field !== ref.current) return;
-      if (!overlayStackActive()) field.focus({ preventScroll: true });
-      field.setSelectionRange(cursor, cursor);
-      autoGrow(field);
-    });
+    saveDraft(insertion.insert(field, text, editOwner, () => isEditCurrent(editOwner) && field === ref.current));
     return true;
   }, [agentId, sessionId, editOwner]);
   useImperativeHandle(forwardedRef, () => ({ fill, insert, openScheduledRecovery, restoreRevertedPrompt }),
@@ -578,6 +571,7 @@ function AgentConversationComposer({
       <div className={`cc-card${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}
         onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp} onClick={cardClick}>
         <textarea ref={ref} className="cc-text" rows={2} value={displayValue}
+          onFocus={insertion.reset}
           aria-readonly={draftLocked}
           onBeforeInput={(event) => { if (draftLocked) event.preventDefault(); }}
           placeholder={t('chat.composer.placeholder')}

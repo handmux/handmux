@@ -31,7 +31,7 @@ import { usePushToTalk } from '../voice/usePushToTalk.js';
 import type { AsrMode } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import { useBackButton } from '../hooks/useBackButton.js';
-import { overlayStackActive } from '../overlays/overlayStack.js';
+import { useDraftInsertion } from '../hooks/useDraftInsertion.js';
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import { t } from '../i18n';
 import { MODIFIERS, modActive, consumeMods, withMods } from '../keybarKeys.js';
@@ -941,22 +941,14 @@ function BottomDock({
 
   // Pick a command from the panel: fill the box (never send), close the panel, refocus so the user
   // can edit before submitting.
+  const insertion = useDraftInsertion();
   const pick = (cmd: string): boolean => {
     const field = ref.current;
     if (!field || !isAccessCurrent(accessOwner) || submitInFlightRef.current || recording) return false;
-    const { value: draft, selectionStart, selectionEnd } = field;
-    const cursor = selectionStart + cmd.length;
     overlayOwnerRef.current = null;
     if (pageIndexRef.current === 0) setModeRef.current('agent');
-    setValue(draft.slice(0, selectionStart) + cmd + draft.slice(selectionEnd));
+    setValue(insertion.insert(field, cmd, accessOwner, () => isAccessCurrent(accessOwner) && ref.current === field));
     setPanelOpen(false);
-    requestAnimationFrame(() => {
-      if (!isAccessCurrent(accessOwner) || ref.current !== field) return;
-      // A new share can take focus between insertion and this frame.
-      if (!overlayStackActive()) field.focus({ preventScroll: true });
-      field.setSelectionRange(cursor, cursor);
-      autoGrow(field);
-    });
     return true;
   };
 
@@ -1347,7 +1339,7 @@ function BottomDock({
                     autoGrow(e.target);
                   }}
                   onKeyDown={onComposerKeyDown}
-                  onFocus={() => { setInputOwner('agent'); setKeyboardUp(true); }}
+                  onFocus={() => { insertion.reset(); setInputOwner('agent'); setKeyboardUp(true); }}
                   onBlur={() => { setInputOwner(null); setKeyboardUp(false); }}
                   placeholder={desktopUnified
                     ? t(keyboardUp ? 'dock.input.exitDraft' : 'dock.input.enterDraft')

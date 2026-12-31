@@ -18,6 +18,7 @@ vi.mock('../src/hooks/useUpload.js', () => ({
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.mocked(takeShare).mockReset();
   localStorage.clear();
@@ -47,6 +48,7 @@ it.each(['terminal','conversation'])('keeps the next share focused when insertin
   const field = container.querySelector('textarea')!;
   fireEvent.change(field,{target:{value:'()'}});
   field.setSelectionRange(1,1);
+  const setSelection = vi.spyOn(field,'setSelectionRange');
   let receive!: (launch:{targetURL:string})=>void;
   vi.stubGlobal('launchQueue',{setConsumer: (fn:typeof receive) => { receive = fn; }});
   vi.mocked(takeShare).mockResolvedValueOnce([{text:'one'},{name:'report.txt',file:new File(['a'],'report.txt')}])
@@ -57,12 +59,14 @@ it.each(['terminal','conversation'])('keeps the next share focused when insertin
   await frame();
   expect(field.value).toBe('(one)');
   expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  expect(setSelection).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByText('上传并填入输入框'));
   await act(async () => { receive({targetURL:'/?share=late'}); });
   await act(async () => finish());
   await frame();
   expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  expect(setSelection).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('填入输入框'));
   await frame();
   expect(screen.queryByRole('dialog')).toBeNull();
